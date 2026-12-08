@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="uz">
-<head><script>try{if(localStorage.getItem("access_token")){location.replace("index.html")}}catch(e){}</script>
+<head><script>try{if(localStorage.getItem("access_token") || document.cookie.split("; ").some((part) => part.startsWith("apeiron_session_hint=1"))){location.replace("index.html")}}catch(e){}</script>
 <script>try{var __t=localStorage.getItem("apeiron_theme"),__l=localStorage.getItem("apeiron_lang");if(__t==="light")document.documentElement.setAttribute("data-theme","light");if(__l==="en"||__l==="ru")document.documentElement.lang=__l}catch(e){}</script>
 <meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#05050a">
 <meta name="description" content="Tasavvuringizdan tezroq, kutilganidan aqlliroq. Apeiron: kod, g'oya, rasm va hujjat tahlili uchun sun'iy intellekt yordamchisi.">

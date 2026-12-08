@@ -40,7 +40,7 @@ For a managed PostgreSQL database, first add and verify a compatible PostgreSQL 
 
 ## 3. Required environment configuration
 
-Set these in **Render → Environment**. Do not commit them to GitHub.
+Set these in **Render → Environment**. Do not commit them to GitHub. Enabling cookie mode invalidates existing browser Bearer sessions; users will need to sign in again.
 
 ~~~env
 ENABLE_DATABASE=true
@@ -48,6 +48,8 @@ ENABLE_AUTH=true
 ENABLE_RATE_LIMIT=true
 ENABLE_PROJECTS=true
 ENABLE_TOOLS=false
+AUTH_COOKIE_MODE=true
+AUTH_COOKIE_SECURE=true
 DATABASE_URL=sqlite:////var/data/apeiron.db
 ~~~
 
@@ -142,7 +144,7 @@ After deploy:
 
 - SQLite on a persistent disk is a single-instance MVP setup, not a horizontally scalable database.
 - In-memory rate limiting and OAuth state are not shared across multiple instances.
-- JWT is currently stored in browser localStorage; an HttpOnly-cookie + CSRF migration is still recommended.
+- HttpOnly cookie authentication is available behind AUTH_COOKIE_MODE=true; enable it only after deploying the matching frontend and verifying HTTPS cookies and CSRF-protected requests.
 - Email verification requires SMTP configuration.
 - Arbitrary code execution is not production-safe until a genuine isolated sandbox exists.
 - The repository's current database dependencies do not yet include a PostgreSQL driver.

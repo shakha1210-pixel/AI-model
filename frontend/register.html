@@ -117,7 +117,8 @@
         });
         const data = await response.json().catch(() => ({}));
         if (!response.ok) throw new Error(data.detail || "Emailni tasdiqlash amalga oshmadi.");
-        localStorage.setItem("access_token", data.access_token);
+        if (data.access_token) localStorage.setItem("access_token", data.access_token);
+        else localStorage.removeItem("access_token");
         localStorage.setItem("user_name", document.getElementById("ism").value.trim());
         localStorage.setItem("user_email", pendingEmail);
         window.location.href = "index.html";

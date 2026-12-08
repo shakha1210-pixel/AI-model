@@ -15,7 +15,7 @@ import secrets
 from urllib.parse import urlencode
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.responses import RedirectResponse
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 from jose import JWTError, jwt
@@ -30,6 +30,10 @@ _DEFAULT_JWT_SECRET = "CHANGE_ME_random_secret_key"
 JWT_SECRET = os.getenv("JWT_SECRET", _DEFAULT_JWT_SECRET)
 JWT_ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 24  # 1 kun
+AUTH_COOKIE_MODE = os.getenv("AUTH_COOKIE_MODE", "false").lower() == "true"
+AUTH_COOKIE_NAME = "apeiron_session"
+CSRF_COOKIE_NAME = "apeiron_csrf"
+AUTH_COOKIE_SECURE = os.getenv("AUTH_COOKIE_SECURE", "true").lower() == "true"
 
 # FAIL-SAFE: agar ENABLE_AUTH=true bo'lsa-yu, JWT_SECRET hali standart
 # (o'zgartirilmagan) qiymatda qolgan bo'lsa, server sukut bilan ishga
@@ -157,12 +161,57 @@ def create_access_token(user_id: str) -> str:
     return jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALGORITHM)
 
 
-def get_current_user(token: str = Depends(oauth2_scheme)) -> User:
+def _request_token(request: Request, bearer_token: str | None) -> tuple[str | None, bool]:
+    if bearer_token:
+        return bearer_token, False
+    if AUTH_COOKIE_MODE:
+        return request.cookies.get(AUTH_COOKIE_NAME), True
+    return None, False
+
+def _set_auth_cookies(response: Response, token: str) -> None:
+    if not AUTH_COOKIE_MODE:
+        return
+    csrf = hmac.new(JWT_SECRET.encode("utf-8"), token.encode("utf-8"), hashlib.sha256).hexdigest()
+    common = {"secure": AUTH_COOKIE_SECURE, "samesite": "lax", "path": "/", "max_age": ACCESS_TOKEN_EXPIRE_MINUTES * 60}
+    response.set_cookie(AUTH_COOKIE_NAME, token, httponly=True, **common)
+    response.set_cookie(CSRF_COOKIE_NAME, csrf, httponly=False, **common)
+    response.set_cookie("apeiron_session_hint", "1", httponly=False, **common)
+
+def _clear_auth_cookies(response: Response) -> None:
+    for name in (AUTH_COOKIE_NAME, CSRF_COOKIE_NAME, "apeiron_session_hint"):
+        response.delete_cookie(name, path="/", secure=AUTH_COOKIE_SECURE, samesite="lax")
+
+def _validate_cookie_csrf(request: Request, cookie_auth: bool) -> None:
+    if not AUTH_COOKIE_MODE or not cookie_auth or request.method in {"GET", "HEAD", "OPTIONS"}:
+        return
+    cookie = request.cookies.get(CSRF_COOKIE_NAME, "")
+    header = request.headers.get("X-CSRF-Token", "")
+    session_token = request.cookies.get(AUTH_COOKIE_NAME, "")
+    expected = hmac.new(
+        JWT_SECRET.encode("utf-8"), session_token.encode("utf-8"), hashlib.sha256
+    ).hexdigest()
+    if (
+        not cookie
+        or not header
+        or not session_token
+        or not hmac.compare_digest(cookie, header)
+        or not hmac.compare_digest(cookie, expected)
+    ):
+        raise HTTPException(status_code=403, detail="CSRF tekshiruvi muvaffaqiyatsiz.")
+
+def get_current_user(
+    request: Request, token: str | None = Depends(oauth2_scheme)
+) -> User:
     unauthorized = HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED, detail="Avtorizatsiyadan o'tilmagan"
     )
+    cookie_auth = AUTH_COOKIE_MODE
+    if AUTH_COOKIE_MODE:
+        # Cookie rejimi yoqilgach, eski Bearer/localStorage tokenlari qabul qilinmaydi.
+        token = request.cookies.get(AUTH_COOKIE_NAME)
     if not token:
         raise unauthorized
+    _validate_cookie_csrf(request, cookie_auth)
     try:
         payload = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGORITHM])
         user_id = payload.get("sub")
@@ -178,13 +227,18 @@ def get_current_user(token: str = Depends(oauth2_scheme)) -> User:
         return user
 
 
-def get_current_user_optional(token: str = Depends(oauth2_scheme)) -> User | None:
+def get_current_user_optional(request: Request, token: str | None = Depends(oauth2_scheme)) -> User | None:
     """get_current_user()ga o'xshaydi, lekin token bo'lmasa yoki yaroqsiz
     bo'lsa xato chiqarish o'rniga None qaytaradi. /chat kabi mehmon
     foydalanuvchilarga ham ochiq endpointlarda, lekin token bo'lsa uni
     tanib, sessiyani egasiga bog'lash uchun ishlatiladi."""
+    cookie_auth = AUTH_COOKIE_MODE
+    if AUTH_COOKIE_MODE:
+        # Cookie rejimi yoqilgach, eski Bearer/localStorage tokenlari qabul qilinmaydi.
+        token = request.cookies.get(AUTH_COOKIE_NAME)
     if not token:
         return None
+    _validate_cookie_csrf(request, cookie_auth)
     try:
         payload = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGORITHM])
         user_id = payload.get("sub")
@@ -271,7 +325,7 @@ def register_start(payload: RegisterRequest, request: Request) -> dict:
 
 
 @router.post("/register/verify-email", response_model=TokenResponse)
-def register_verify_email(payload: VerifyEmailRequest, request: Request) -> TokenResponse:
+def register_verify_email(payload: VerifyEmailRequest, request: Request, response: Response) -> TokenResponse:
     try:
         check_auth_rate_limit(_client_ip(request))
     except RateLimitExceeded as exc:
@@ -314,7 +368,9 @@ def register_verify_email(payload: VerifyEmailRequest, request: Request) -> Toke
         db.delete(pending)
         db.commit()
         db.refresh(user)
-        return TokenResponse(access_token=create_access_token(user.id))
+        token = create_access_token(user.id)
+        _set_auth_cookies(response, token)
+        return TokenResponse(access_token="" if AUTH_COOKIE_MODE else token)
 
 
 @router.post("/register", response_model=TokenResponse)
@@ -326,7 +382,7 @@ def register_legacy_disabled(payload: RegisterRequest) -> TokenResponse:
 
 
 @router.post("/login", response_model=TokenResponse)
-def login(request: Request, form_data: OAuth2PasswordRequestForm = Depends()) -> TokenResponse:
+def login(request: Request, response: Response, form_data: OAuth2PasswordRequestForm = Depends()) -> TokenResponse:
     # Brute-force himoyasi: bir IP manzil belgilangan vaqt oynasida cheklangan
     # sondagina login urinishi qila oladi — ENABLE_AUTH yoqilgan bo'lsa HAR
     # DOIM faol (ENABLE_RATE_LIMIT bayrog'iga bog'liq emas).
@@ -346,7 +402,9 @@ def login(request: Request, form_data: OAuth2PasswordRequestForm = Depends()) ->
             raise HTTPException(status_code=403, detail="Email manzili tasdiqlanmagan")
         if not verify_password(form_data.password, user.parol_hash):
             raise HTTPException(status_code=401, detail="Email yoki parol noto'g'ri")
-        return TokenResponse(access_token=create_access_token(user.id))
+        token = create_access_token(user.id)
+        _set_auth_cookies(response, token)
+        return TokenResponse(access_token="" if AUTH_COOKIE_MODE else token)
 
 
 class ForgotPasswordRequest(BaseModel):
@@ -599,7 +657,7 @@ async def google_callback(
 
 
 @router.post("/google/exchange", response_model=TokenResponse)
-def exchange_google_code(payload: ExchangeRequest) -> TokenResponse:
+def exchange_google_code(payload: ExchangeRequest, response: Response) -> TokenResponse:
     """login.html shu endpointga bir martalik kodni yuborib, haqiqiy JWT
     tokenni oladi. Kod faqat bir marta va TTL ichida ishlaydi."""
     entry = _pending_exchange_codes.pop(payload.code, None)
@@ -608,4 +666,18 @@ def exchange_google_code(payload: ExchangeRequest) -> TokenResponse:
     access_token, expires = entry
     if datetime.datetime.utcnow() > expires:
         raise HTTPException(status_code=400, detail="Kod muddati o'tgan")
-    return TokenResponse(access_token=access_token)
+    _set_auth_cookies(response, access_token)
+    return TokenResponse(access_token="" if AUTH_COOKIE_MODE else access_token)
+
+
+@router.get("/session-config")
+def session_config() -> dict:
+    """Frontend uchun xavfsiz autentifikatsiya rejimini bildiradi; token qaytarmaydi."""
+    return {"cookie_auth_enabled": AUTH_COOKIE_MODE}
+
+
+@router.post("/logout")
+def logout(request: Request, response: Response) -> dict:
+    _validate_cookie_csrf(request, AUTH_COOKIE_NAME in request.cookies)
+    _clear_auth_cookies(response)
+    return {"message": "Sessiya yakunlandi."}

@@ -15,7 +15,7 @@
   </script>
   <script>
     try {
-      if (!localStorage.getItem("access_token")) {
+      if (!localStorage.getItem("access_token") && !document.cookie.split("; ").some((part) => part.startsWith("apeiron_session_hint=1"))) {
         window.location.href = "login.html";
       }
     } catch (e) {
@@ -320,7 +320,7 @@
     </main>
   </div>
 
-  <script src="auth-fetch.js?v=11"></script>
+  <script src="auth-fetch.js?v=12"></script>
   <script src="provider-manager.js?v=1"></script>
   <script src="agent-manager.js?v=1"></script>
   <script src="ascii-bg.js?v=11"></script>

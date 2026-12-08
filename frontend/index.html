@@ -21,7 +21,7 @@
     // localStorage o'qishda xato chiqsa ham (masalan ba'zi mobil
     // brauzer sozlamalarida) xavfsiz tomonga — login.html'ga — o'tamiz.
     try {
-      if (!localStorage.getItem("access_token")) {
+      if (!localStorage.getItem("access_token") && !document.cookie.split("; ").some((part) => part.startsWith("apeiron_session_hint=1"))) {
         window.location.href = "login.html";
       }
     } catch (e) {
@@ -228,7 +228,7 @@
     </div>
   </div>
 
-  <script src="auth-fetch.js?v=11"></script>
+  <script src="auth-fetch.js?v=12"></script>
   <script src="ascii-bg.js?v=11"></script>
   <script src="theme.js?v=11"></script>
   <script src="voice.js?v=11"></script>
@@ -344,11 +344,16 @@
         });
       });
 
-      document.getElementById("logout-btn").addEventListener("click", () => {
-        localStorage.removeItem("access_token");
-        localStorage.removeItem("user_name");
-        localStorage.removeItem("user_email");
-        window.location.href = "login.html";
+      document.getElementById("logout-btn").addEventListener("click", async () => {
+        try {
+          const csrf = window.AuthFetch ? window.AuthFetch.cookieValue("apeiron_csrf") : "";
+          await fetch("/auth/logout", { method: "POST", headers: csrf ? { "X-CSRF-Token": csrf } : {}, credentials: "same-origin" });
+        } finally {
+          localStorage.removeItem("access_token");
+          localStorage.removeItem("user_name");
+          localStorage.removeItem("user_email");
+          window.location.href = "login.html";
+        }
       });
 
       document.getElementById("new-chat-btn").addEventListener("click", () => {
