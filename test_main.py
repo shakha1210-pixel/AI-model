@@ -1261,3 +1261,16 @@ def test_redis_rate_limiter_fails_closed_when_backend_is_down(monkeypatch):
     monkeypatch.setattr(rate_limiter, "_redis_client", BrokenRedis())
     with pytest.raises(rate_limiter.RateLimitBackendUnavailable):
         rate_limiter.check_auth_rate_limit("203.0.113.11")
+
+def test_auth_endpoints_fail_closed_when_rate_limit_backend_is_unavailable(monkeypatch):
+    def backend_down(_client_key):
+        raise auth.RateLimitBackendUnavailable("redis unavailable")
+
+    monkeypatch.setattr(auth, "check_auth_rate_limit", backend_down)
+    response = client.post("/auth/register/start", json={
+        "ism": "Rate Limit",
+        "email": "rate-limit-backend@misol.uz",
+        "password": "yetarli-parol-123",
+        "accepted_terms": True,
+    })
+    assert response.status_code == 503
