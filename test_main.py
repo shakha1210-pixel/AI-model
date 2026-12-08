@@ -1184,4 +1184,19 @@ def test_user_can_revoke_one_of_their_other_sessions():
     assert client.get("/auth/me", headers=second_headers).status_code == 401
     assert client.get("/auth/me", headers=current_headers).status_code == 200
 
+def test_cors_origin_validation_fails_closed_for_authenticated_apps():
+    import pytest
 
+    assert main.parse_allowed_origins(
+        "https://app.apeiron.uz, https://admin.apeiron.uz/", auth_enabled=True
+    ) == [
+        "https://app.apeiron.uz",
+        "https://admin.apeiron.uz",
+    ]
+    assert main.parse_allowed_origins("*", auth_enabled=False) == ["*"]
+    with pytest.raises(RuntimeError):
+        main.parse_allowed_origins("*", auth_enabled=True)
+    with pytest.raises(RuntimeError):
+        main.parse_allowed_origins("https://app.apeiron.uz/dashboard", auth_enabled=True)
+    with pytest.raises(RuntimeError):
+        main.parse_allowed_origins("", auth_enabled=False)
