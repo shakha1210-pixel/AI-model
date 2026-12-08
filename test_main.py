@@ -1312,3 +1312,52 @@ def test_forgot_password_email_failure_removes_persisted_token(monkeypatch):
             auth.PasswordResetToken.user_id == user.id
         ).count() == 0
 
+
+
+
+def test_ephemeral_state_is_one_time_and_expires(monkeypatch):
+    import ephemeral_state
+
+    monkeypatch.setattr(ephemeral_state, "REDIS_URL", "")
+    monkeypatch.setattr(ephemeral_state, "_memory", {})
+    ephemeral_state.put("test:one-time", "secret-value", 30)
+    assert ephemeral_state.get("test:one-time") == "secret-value"
+    assert ephemeral_state.consume("test:one-time") == "secret-value"
+    assert ephemeral_state.consume("test:one-time") is None
+
+    ephemeral_state.put("test:expired", "old-value", 1)
+    monkeypatch.setattr(ephemeral_state.time, "monotonic", lambda: 10**9)
+    assert ephemeral_state.consume("test:expired") is None
+
+
+def test_ephemeral_state_uses_atomic_redis_consume_and_fails_closed(monkeypatch):
+    import pytest
+    import ephemeral_state
+
+    class FakeRedis:
+        def __init__(self):
+            self.values = {}
+            self.eval_calls = []
+        def set(self, key, value, ex):
+            self.values[key] = value
+        def get(self, key):
+            return self.values.get(key)
+        def eval(self, script, key_count, key):
+            self.eval_calls.append((script, key_count, key))
+            return self.values.pop(key, None)
+
+    fake = FakeRedis()
+    monkeypatch.setattr(ephemeral_state, "REDIS_URL", "redis://fake")
+    monkeypatch.setattr(ephemeral_state, "_redis_client", fake)
+    ephemeral_state.put("test:redis", "value", 60)
+    assert ephemeral_state.consume("test:redis") == "value"
+    assert ephemeral_state.consume("test:redis") is None
+    assert "GET" in fake.eval_calls[0][0] and "DEL" in fake.eval_calls[0][0]
+
+    class BrokenRedis:
+        def set(self, *args, **kwargs):
+            raise OSError("connection refused")
+
+    monkeypatch.setattr(ephemeral_state, "_redis_client", BrokenRedis())
+    with pytest.raises(ephemeral_state.StateStoreUnavailable):
+        ephemeral_state.put("test:fail-closed", "value", 60)
