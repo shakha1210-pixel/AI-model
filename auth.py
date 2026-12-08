@@ -189,12 +189,19 @@ def _validate_cookie_csrf(request: Request, cookie_auth: bool) -> None:
     if not cookie or not header or not hmac.compare_digest(cookie, header):
         raise HTTPException(status_code=403, detail="CSRF tekshiruvi muvaffaqiyatsiz.")
 
-def get_current_user(token: str = Depends(oauth2_scheme)) -> User:
+def get_current_user(
+    request: Request, token: str | None = Depends(oauth2_scheme)
+) -> User:
     unauthorized = HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED, detail="Avtorizatsiyadan o'tilmagan"
     )
+    cookie_auth = False
+    if not token and AUTH_COOKIE_MODE:
+        token = request.cookies.get(AUTH_COOKIE_NAME)
+        cookie_auth = True
     if not token:
         raise unauthorized
+    _validate_cookie_csrf(request, cookie_auth)
     try:
         payload = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGORITHM])
         user_id = payload.get("sub")
@@ -210,13 +217,18 @@ def get_current_user(token: str = Depends(oauth2_scheme)) -> User:
         return user
 
 
-def get_current_user_optional(token: str = Depends(oauth2_scheme)) -> User | None:
+def get_current_user_optional(request: Request, token: str | None = Depends(oauth2_scheme)) -> User | None:
     """get_current_user()ga o'xshaydi, lekin token bo'lmasa yoki yaroqsiz
     bo'lsa xato chiqarish o'rniga None qaytaradi. /chat kabi mehmon
     foydalanuvchilarga ham ochiq endpointlarda, lekin token bo'lsa uni
     tanib, sessiyani egasiga bog'lash uchun ishlatiladi."""
+    cookie_auth = False
+    if not token and AUTH_COOKIE_MODE:
+        token = request.cookies.get(AUTH_COOKIE_NAME)
+        cookie_auth = True
     if not token:
         return None
+    _validate_cookie_csrf(request, cookie_auth)
     try:
         payload = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGORITHM])
         user_id = payload.get("sub")
