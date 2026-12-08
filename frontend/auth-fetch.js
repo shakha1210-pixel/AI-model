@@ -8,7 +8,7 @@
   }
   function authHeaders(extra, method) {
     const headers = { ...(extra || {}) };
-    const cookieSession = Boolean(cookieValue("apeiron_session"));
+    const cookieSession = Boolean(cookieValue("apeiron_session_hint"));
     const token = cookieSession ? "" : localStorage.getItem("access_token");
     if (cookieSession) localStorage.removeItem("access_token");
     if (token) headers.Authorization = "Bearer " + token;
