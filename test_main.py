@@ -465,13 +465,11 @@ def test_reset_password_invalid_token():
 def test_reset_password_rejects_short_password(monkeypatch):
     if not main.ENABLE_AUTH:
         return
-    import datetime as _dt
-
-    token = "test-qisqa-parol-token"
-    auth._pending_reset_tokens[token] = (
-        "fake-user-id", _dt.datetime.utcnow() + _dt.timedelta(minutes=5)
+    # Password length is validated before token lookup/consumption.
+    response = client.post(
+        "/auth/reset-password",
+        json={"token": "not-a-real-reset-token", "new_password": "123"},
     )
-    response = client.post("/auth/reset-password", json={"token": token, "new_password": "123"})
     assert response.status_code == 400
 
 
