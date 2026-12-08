@@ -8,7 +8,9 @@
   }
   function authHeaders(extra, method) {
     const headers = { ...(extra || {}) };
-    const token = localStorage.getItem("access_token");
+    const cookieSession = Boolean(cookieValue("apeiron_session"));
+    const token = cookieSession ? "" : localStorage.getItem("access_token");
+    if (cookieSession) localStorage.removeItem("access_token");
     if (token) headers.Authorization = "Bearer " + token;
     const requestMethod = (method || headers.method || "GET").toUpperCase();
     if (!["GET", "HEAD", "OPTIONS"].includes(requestMethod)) {
@@ -34,5 +36,6 @@
     if (res.status === 401) { goToLogin(); return new Promise(() => {}); }
     return res;
   }
+  if (cookieValue("apeiron_session")) localStorage.removeItem("access_token");
   window.AuthFetch = { authHeaders, authFetch, goToLogin, hasSessionHint, cookieValue };
 })();
