@@ -268,48 +268,33 @@ def get_current_user(
     )
     cookie_auth = AUTH_COOKIE_MODE
     if AUTH_COOKIE_MODE:
-        # Cookie rejimi yoqilgach, eski Bearer/localStorage tokenlari qabul qilinmaydi.
+        # Cookie rejimida faqat HttpOnly cookie qabul qilinadi.
         token = request.cookies.get(AUTH_COOKIE_NAME)
     if not token:
         raise unauthorized
     _validate_cookie_csrf(request, cookie_auth)
-    try:
-        payload = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGORITHM])
-        user_id = payload.get("sub")
-        if not user_id:
-            raise unauthorized
-    except JWTError:
-        raise unauthorized
 
     with SessionLocal() as db:
-        user = db.get(User, user_id)
-        if not user:
+        active = _decode_active_session(token, db)
+        if not active:
             raise unauthorized
-        return user
+        return active[0]
 
 
-def get_current_user_optional(request: Request, token: str | None = Depends(oauth2_scheme)) -> User | None:
-    """get_current_user()ga o'xshaydi, lekin token bo'lmasa yoki yaroqsiz
-    bo'lsa xato chiqarish o'rniga None qaytaradi. /chat kabi mehmon
-    foydalanuvchilarga ham ochiq endpointlarda, lekin token bo'lsa uni
-    tanib, sessiyani egasiga bog'lash uchun ishlatiladi."""
+def get_current_user_optional(
+    request: Request, token: str | None = Depends(oauth2_scheme)
+) -> User | None:
+    """Yaroqsiz yoki bekor qilingan sessiya bo'lsa None qaytaradi."""
     cookie_auth = AUTH_COOKIE_MODE
     if AUTH_COOKIE_MODE:
-        # Cookie rejimi yoqilgach, eski Bearer/localStorage tokenlari qabul qilinmaydi.
         token = request.cookies.get(AUTH_COOKIE_NAME)
     if not token:
         return None
     _validate_cookie_csrf(request, cookie_auth)
-    try:
-        payload = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGORITHM])
-        user_id = payload.get("sub")
-        if not user_id:
-            return None
-    except JWTError:
-        return None
 
     with SessionLocal() as db:
-        return db.get(User, user_id)
+        active = _decode_active_session(token, db)
+        return active[0] if active else None
 
 
 def _client_ip(request: Request) -> str:
