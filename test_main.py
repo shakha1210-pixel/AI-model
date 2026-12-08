@@ -259,7 +259,7 @@ def test_legacy_register_endpoint_cannot_bypass_email_verification():
         "/auth/register",
         json={
             "ism": "Fake",
-            "email": f"fake-{_uuid.uuid4()}@not-real.invalid",
+            "email": f"fake-{_uuid.uuid4()}@example.com",
             "password": "pytest-parol-1234",
             "accepted_terms": True,
         },
