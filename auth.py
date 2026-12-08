@@ -661,6 +661,7 @@ def exchange_google_code(payload: ExchangeRequest, response: Response) -> TokenR
 
 
 @router.post("/logout")
-def logout(response: Response) -> dict:
+def logout(request: Request, response: Response) -> dict:
+    _validate_cookie_csrf(request, AUTH_COOKIE_NAME in request.cookies)
     _clear_auth_cookies(response)
     return {"message": "Sessiya yakunlandi."}
