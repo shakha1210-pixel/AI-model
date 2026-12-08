@@ -155,22 +155,25 @@ def verify_password(password: str, password_hash: str) -> bool:
     return pwd_context.verify(password, password_hash)
 
 
-def create_access_token(user_id: str) -> str:
+def create_access_token(user_id: str, db=None) -> str:
     now = datetime.datetime.utcnow()
     expire = now + datetime.timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
     session_id = secrets.token_urlsafe(32)
     payload = {"sub": user_id, "exp": expire, "jti": session_id}
     token = jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALGORITHM)
-    with SessionLocal() as db:
-        db.add(
-            AuthSession(
-                id=session_id,
-                user_id=user_id,
-                created_at=now,
-                expires_at=expire,
-            )
-        )
+    session_record = AuthSession(
+        id=session_id,
+        user_id=user_id,
+        created_at=now,
+        expires_at=expire,
+    )
+    if db is not None:
+        db.add(session_record)
         db.commit()
+    else:
+        with SessionLocal() as session_db:
+            session_db.add(session_record)
+            session_db.commit()
     return token
 
 
@@ -408,7 +411,7 @@ def register_verify_email(payload: VerifyEmailRequest, request: Request, respons
         db.delete(pending)
         db.commit()
         db.refresh(user)
-        token = create_access_token(user.id)
+        token = create_access_token(user.id, db)
         _set_auth_cookies(response, token)
         return TokenResponse(access_token="" if AUTH_COOKIE_MODE else token)
 
@@ -442,7 +445,7 @@ def login(request: Request, response: Response, form_data: OAuth2PasswordRequest
             raise HTTPException(status_code=403, detail="Email manzili tasdiqlanmagan")
         if not verify_password(form_data.password, user.parol_hash):
             raise HTTPException(status_code=401, detail="Email yoki parol noto'g'ri")
-        token = create_access_token(user.id)
+        token = create_access_token(user.id, db)
         _set_auth_cookies(response, token)
         return TokenResponse(access_token="" if AUTH_COOKIE_MODE else token)
 
@@ -690,7 +693,7 @@ async def google_callback(
             db.commit()
             db.refresh(user)
 
-        access_token = create_access_token(user.id)
+        access_token = create_access_token(user.id, db)
 
     # To'liq tokenni URL'ga qo'shish o'rniga qisqa muddatli bir martalik
     # kod yuboramiz — login.html buni POST /auth/google/exchange orqali
