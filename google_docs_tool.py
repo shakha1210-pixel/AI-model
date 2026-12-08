@@ -117,7 +117,7 @@ def google_docs_status(session_id: str) -> dict:
 
 @router.get("/google-docs/callback")
 async def google_docs_callback(code: str | None = None, state: str | None = None, error: str | None = None):
-    """Google foydalanuvchini shu manzilga qaytaradi (?code=...&state=session_id)."""
+    """Google foydalanuvchini shu manzilga qaytaradi (?code=...&state=random_state)."""
     if error or not code or not state:
         raise HTTPException(status_code=400, detail="Google Docs ulash bekor qilindi yoki noto'g'ri so'rov.")
 
