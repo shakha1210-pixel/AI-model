@@ -539,8 +539,12 @@ def reset_password(payload: ResetPasswordRequest) -> dict:
         if not user:
             raise HTTPException(status_code=400, detail="Foydalanuvchi topilmadi")
         user.parol_hash = hash_password(payload.new_password)
+        revoked_count = _revoke_user_sessions(db, user.id)
         db.commit()
-    return {"message": "Parol muvaffaqiyatli o'zgartirildi"}
+    return {
+        "message": "Parol muvaffaqiyatli o'zgartirildi",
+        "revoked_sessions": revoked_count,
+    }
 
 
 @router.get("/me")
@@ -722,8 +726,94 @@ def session_config() -> dict:
     return {"cookie_auth_enabled": AUTH_COOKIE_MODE}
 
 
+@router.get("/sessions")
+def list_auth_sessions(
+    request: Request, current_user: User = Depends(get_current_user)
+) -> dict:
+    token = _token_from_request(request)
+    current_session_id = None
+    if token:
+        try:
+            current_session_id = jwt.decode(
+                token, JWT_SECRET, algorithms=[JWT_ALGORITHM]
+            ).get("jti")
+        except JWTError:
+            pass
+    now = datetime.datetime.utcnow()
+    with SessionLocal() as db:
+        sessions = (
+            db.query(AuthSession)
+            .filter(
+                AuthSession.user_id == current_user.id,
+                AuthSession.revoked_at.is_(None),
+                AuthSession.expires_at > now,
+            )
+            .order_by(AuthSession.created_at.desc())
+            .all()
+        )
+        return {
+            "sessions": [
+                {
+                    "id": item.id,
+                    "created_at": item.created_at.isoformat() + "Z",
+                    "expires_at": item.expires_at.isoformat() + "Z",
+                    "current": item.id == current_session_id,
+                }
+                for item in sessions
+            ]
+        }
+
+
+@router.delete("/sessions/{session_id}")
+def revoke_auth_session(
+    session_id: str,
+    request: Request,
+    response: Response,
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    token = _token_from_request(request)
+    current_session_id = None
+    if token:
+        try:
+            current_session_id = jwt.decode(
+                token, JWT_SECRET, algorithms=[JWT_ALGORITHM]
+            ).get("jti")
+        except JWTError:
+            pass
+    with SessionLocal() as db:
+        session = db.get(AuthSession, session_id)
+        if not session or session.user_id != current_user.id:
+            raise HTTPException(status_code=404, detail="Sessiya topilmadi.")
+        if session.revoked_at is None:
+            session.revoked_at = datetime.datetime.utcnow()
+            db.commit()
+    if session_id == current_session_id:
+        _clear_auth_cookies(response)
+    return {"message": "Sessiya bekor qilindi.", "current_session": session_id == current_session_id}
+
+
+@router.post("/logout-all")
+def logout_all(
+    response: Response, current_user: User = Depends(get_current_user)
+) -> dict:
+    with SessionLocal() as db:
+        revoked_count = _revoke_user_sessions(db, current_user.id)
+        db.commit()
+    _clear_auth_cookies(response)
+    return {"message": "Barcha sessiyalar yakunlandi.", "revoked_sessions": revoked_count}
+
+
 @router.post("/logout")
 def logout(request: Request, response: Response) -> dict:
     _validate_cookie_csrf(request, AUTH_COOKIE_NAME in request.cookies)
+    token = _token_from_request(request)
+    revoked = False
+    if token:
+        with SessionLocal() as db:
+            active = _decode_active_session(token, db)
+            if active:
+                active[1].revoked_at = datetime.datetime.utcnow()
+                db.commit()
+                revoked = True
     _clear_auth_cookies(response)
-    return {"message": "Sessiya yakunlandi."}
+    return {"message": "Sessiya yakunlandi.", "revoked": revoked}
