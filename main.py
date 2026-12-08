@@ -697,6 +697,9 @@ def parse_allowed_origins(value: str, auth_enabled: bool = False) -> list[str]:
             or parsed.path not in {"", "/"}
             or parsed.query
             or parsed.fragment
+            or "?" in origin
+            or "#" in origin
+            or any(char.isspace() for char in origin)
         ):
             raise RuntimeError(f"CORS origin faqat scheme va hostdan iborat bo'lishi kerak: {origin}")
         clean = origin.rstrip("/")
