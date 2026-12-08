@@ -7,6 +7,8 @@ ham yoqilgan bo'lishi kerak.
 """
 
 import datetime
+import hashlib
+import hmac
 import logging
 import os
 import secrets
@@ -20,7 +22,7 @@ from jose import JWTError, jwt
 from passlib.context import CryptContext
 from pydantic import BaseModel, EmailStr
 
-from database import SessionLocal, User, init_db
+from database import PendingEmailVerification, SessionLocal, User, init_db
 from rate_limiter import RateLimitExceeded, check_auth_rate_limit
 
 # TODO: bu maxfiy kalitni albatta o'zgartiring va faqat .env faylida saqlang!
@@ -101,6 +103,9 @@ router = APIRouter()
 _EXCHANGE_CODE_TTL_SECONDS = 60
 _pending_exchange_codes: dict[str, tuple[str, datetime.datetime]] = {}
 _GOOGLE_OAUTH_STATE_TTL_SECONDS = 600
+_EMAIL_OTP_TTL_SECONDS = 300
+_EMAIL_OTP_MAX_ATTEMPTS = 5
+_EMAIL_OTP_RESEND_COOLDOWN_SECONDS = 60
 _pending_google_oauth_states: dict[str, datetime.datetime] = {}
 
 
@@ -122,6 +127,11 @@ class RegisterRequest(BaseModel):
     email: EmailStr
     password: str
     accepted_terms: bool = False
+
+
+class VerifyEmailRequest(BaseModel):
+    email: EmailStr
+    code: str
 
 
 class TokenResponse(BaseModel):
@@ -191,34 +201,128 @@ def _client_ip(request: Request) -> str:
     return request.client.host if request.client else "noma'lum"
 
 
-@router.post("/register", response_model=TokenResponse)
-def register(payload: RegisterRequest, request: Request) -> TokenResponse:
+def _email_otp_hash(email: str, code: str) -> str:
+    message = f"{email.lower()}:{code}".encode("utf-8")
+    return hmac.new(JWT_SECRET.encode("utf-8"), message, hashlib.sha256).hexdigest()
+
+
+@router.post("/register/start")
+def register_start(payload: RegisterRequest, request: Request) -> dict:
+    """Yangi hisob uchun OTP yuboradi; bu bosqichda User yoki JWT yaratilmaydi."""
     try:
         check_auth_rate_limit(_client_ip(request))
     except RateLimitExceeded as exc:
         raise HTTPException(status_code=429, detail=str(exc)) from exc
 
     if not payload.accepted_terms:
-        raise HTTPException(
-            status_code=400, detail="Ro'yxatdan o'tish uchun foydalanish shartlariga rozilik shart"
-        )
+        raise HTTPException(status_code=400, detail="Ro'yxatdan o'tish uchun foydalanish shartlariga rozilik shart")
+    if not payload.ism.strip() or len(payload.ism.strip()) > 80:
+        raise HTTPException(status_code=400, detail="Ism 1–80 belgi oralig'ida bo'lishi kerak")
+    if len(payload.password) < 6:
+        raise HTTPException(status_code=400, detail="Parol kamida 6 belgidan iborat bo'lishi kerak")
+    if len(payload.password.encode("utf-8")) > 72:
+        raise HTTPException(status_code=400, detail="Parol 72 baytdan oshmasligi kerak")
+    if not (SMTP_HOST and SMTP_USER and SMTP_PASSWORD):
+        raise HTTPException(status_code=503, detail="Email tasdiqlash xizmati sozlanmagan. SMTP sozlamalarini administrator tekshirishi kerak.")
 
+    email = str(payload.email).strip().lower()
     init_db()
     with SessionLocal() as db:
-        existing = db.query(User).filter(User.email == payload.email).first()
-        if existing:
-            raise HTTPException(status_code=400, detail="Bu email allaqachon ro'yxatdan o'tgan")
-
-        user = User(
-            ism=payload.ism,
-            email=payload.email,
+        if db.query(User).filter(User.email == email).first():
+            raise HTTPException(status_code=409, detail="Bu email allaqachon ro'yxatdan o'tgan")
+        now = datetime.datetime.utcnow()
+        existing_pending = db.get(PendingEmailVerification, email)
+        if (
+            existing_pending
+            and now - existing_pending.created_at
+            < datetime.timedelta(seconds=_EMAIL_OTP_RESEND_COOLDOWN_SECONDS)
+        ):
+            raise HTTPException(status_code=429, detail="Yangi kod so'rashdan oldin 60 soniya kuting.")
+        code = f"{secrets.randbelow(1_000_000):06d}"
+        pending = PendingEmailVerification(
+            email=email,
+            ism=payload.ism.strip()[:80],
             parol_hash=hash_password(payload.password),
-            terms_accepted_at=datetime.datetime.utcnow(),
+            otp_hash=_email_otp_hash(email, code),
+            expires_at=now + datetime.timedelta(seconds=_EMAIL_OTP_TTL_SECONDS),
+            attempts=0,
+            terms_accepted_at=now,
+        )
+        db.query(PendingEmailVerification).filter(
+            PendingEmailVerification.email == email
+        ).delete()
+        db.add(pending)
+        db.commit()
+
+    try:
+        _send_email(
+            email,
+            "Apeiron — email manzilini tasdiqlash",
+            f"Salom, {payload.ism}!\n\nApeiron hisobingizni tasdiqlash kodi: {code}\n\nKod 5 daqiqa amal qiladi. Uni hech kimga bermang.",
+        )
+    except Exception:
+        with SessionLocal() as db:
+            db.query(PendingEmailVerification).filter(
+                PendingEmailVerification.email == email
+            ).delete()
+            db.commit()
+        raise
+    return {"message": "Tasdiqlash kodi emailingizga yuborildi.", "expires_in": _EMAIL_OTP_TTL_SECONDS}
+
+
+@router.post("/register/verify-email", response_model=TokenResponse)
+def register_verify_email(payload: VerifyEmailRequest, request: Request) -> TokenResponse:
+    try:
+        check_auth_rate_limit(_client_ip(request))
+    except RateLimitExceeded as exc:
+        raise HTTPException(status_code=429, detail=str(exc)) from exc
+
+    email = str(payload.email).strip().lower()
+    if not payload.code.isdigit() or len(payload.code) != 6:
+        raise HTTPException(status_code=400, detail="Tasdiqlash kodi noto'g'ri")
+    init_db()
+    with SessionLocal() as db:
+        pending = db.get(PendingEmailVerification, email)
+        if not pending:
+            raise HTTPException(status_code=400, detail="Kod yaroqsiz yoki muddati o'tgan")
+        now = datetime.datetime.utcnow()
+        if now > pending.expires_at:
+            db.delete(pending)
+            db.commit()
+            raise HTTPException(status_code=400, detail="Kod muddati o'tgan. Qaytadan ro'yxatdan o'ting.")
+        if pending.attempts >= _EMAIL_OTP_MAX_ATTEMPTS:
+            db.delete(pending)
+            db.commit()
+            raise HTTPException(status_code=429, detail="Urinishlar limiti tugadi. Qaytadan ro'yxatdan o'ting.")
+        expected = _email_otp_hash(email, payload.code)
+        if not hmac.compare_digest(pending.otp_hash, expected):
+            pending.attempts += 1
+            db.commit()
+            raise HTTPException(status_code=400, detail="Tasdiqlash kodi noto'g'ri")
+        if db.query(User).filter(User.email == email).first():
+            db.delete(pending)
+            db.commit()
+            raise HTTPException(status_code=409, detail="Bu email allaqachon ro'yxatdan o'tgan")
+        user = User(
+            ism=pending.ism,
+            email=email,
+            parol_hash=pending.parol_hash,
+            terms_accepted_at=pending.terms_accepted_at,
+            email_verified=True,
         )
         db.add(user)
+        db.delete(pending)
         db.commit()
         db.refresh(user)
         return TokenResponse(access_token=create_access_token(user.id))
+
+
+@router.post("/register", response_model=TokenResponse)
+def register_legacy_disabled(payload: RegisterRequest) -> TokenResponse:
+    """Eski bevosita ro'yxatdan o'tish yo'li email tasdiqlashni chetlab o'tmasin."""
+    if not payload.accepted_terms:
+        raise HTTPException(status_code=400, detail="Ro'yxatdan o'tish uchun foydalanish shartlariga rozilik shart")
+    raise HTTPException(status_code=410, detail="Email tasdiqlash talab qilinadi. /auth/register/start dan foydalaning.")
 
 
 @router.post("/login", response_model=TokenResponse)
@@ -238,6 +342,8 @@ def login(request: Request, form_data: OAuth2PasswordRequestForm = Depends()) ->
             # (demak parol umuman qo'yilmagan) — shu sabab bir xil xabar
             # qaytariladi (email mavjudligini oshkor qilmaslik uchun).
             raise HTTPException(status_code=401, detail="Email yoki parol noto'g'ri")
+        if not user.email_verified:
+            raise HTTPException(status_code=403, detail="Email manzili tasdiqlanmagan")
         if not verify_password(form_data.password, user.parol_hash):
             raise HTTPException(status_code=401, detail="Email yoki parol noto'g'ri")
         return TokenResponse(access_token=create_access_token(user.id))
@@ -371,6 +477,14 @@ def accept_terms(current_user: User = Depends(get_current_user)) -> dict:
 # Google orqali kirish
 # ---------------------------------------------------------------------------
 
+def _verified_google_email(info: dict) -> str:
+    """Google identifikatsiyasidagi email faqat Google verified=true bo'lsa qabul qilinadi."""
+    email = str(info.get("email", "")).strip().lower()
+    if info.get("email_verified") is not True or not email:
+        raise HTTPException(status_code=403, detail="Google email manzili tasdiqlanmagan.")
+    return email
+
+
 @router.get("/google/login")
 def google_login() -> RedirectResponse:
     """Foydalanuvchini Google'ning o'z login sahifasiga yo'naltiradi."""
@@ -455,9 +569,9 @@ async def google_callback(
             )
         info = userinfo_response.json()
 
+    email = _verified_google_email(info)
     google_id = info["sub"]
-    email = info.get("email", "")
-    ism = info.get("name", email.split("@")[0] if email else "Google foydalanuvchi")
+    ism = info.get("name", email.split("@")[0])
 
     with SessionLocal() as db:
         user = db.query(User).filter(User.google_id == google_id).first()
@@ -467,8 +581,9 @@ async def google_callback(
             user = db.query(User).filter(User.email == email).first()
             if user:
                 user.google_id = google_id
+                user.email_verified = True
             else:
-                user = User(ism=ism, email=email, google_id=google_id, parol_hash=None)
+                user = User(ism=ism, email=email, google_id=google_id, parol_hash=None, email_verified=True)
                 db.add(user)
             db.commit()
             db.refresh(user)

@@ -25,21 +25,36 @@ client = TestClient(app)
 # uchun bir marta ro'yxatdan o'tib, token olib qo'yamiz; ENABLE_AUTH=false
 # bo'lsa (masalan boshqa muhitda) token talab qilinmaydi, bo'sh headers
 # yetarli.
+def _register_test_account(email: str, ism: str = "Pytest", password: str = "pytest-parol-1234") -> dict:
+    import re
+
+    sent = {}
+    original_sender = auth._send_email
+    original_smtp = (auth.SMTP_HOST, auth.SMTP_USER, auth.SMTP_PASSWORD)
+    auth.SMTP_HOST, auth.SMTP_USER, auth.SMTP_PASSWORD = "smtp.test", "test@example.com", "test-password"
+    auth._send_email = lambda to, subject, body: sent.update({"to": to, "body": body})
+    try:
+        start = client.post(
+            "/auth/register/start",
+            json={"ism": ism, "email": email, "password": password, "accepted_terms": True},
+        )
+        assert start.status_code == 200, start.text
+        code_match = re.search(r"tasdiqlash kodi: (\d{6})", sent["body"])
+        assert code_match, sent
+        verified = client.post(
+            "/auth/register/verify-email",
+            json={"email": email, "code": code_match.group(1)},
+        )
+        assert verified.status_code == 200, verified.text
+        return {"Authorization": f"Bearer {verified.json()['access_token']}"}
+    finally:
+        auth._send_email = original_sender
+        auth.SMTP_HOST, auth.SMTP_USER, auth.SMTP_PASSWORD = original_smtp
+
+
 def _register_test_user() -> dict:
     import uuid as _uuid
-
-    email = f"pytest-{_uuid.uuid4()}@misol.uz"
-    response = client.post(
-        "/auth/register",
-        json={
-            "ism": "Pytest",
-            "email": email,
-            "password": "pytest-parol-1234",
-            "accepted_terms": True,
-        },
-    )
-    return {"Authorization": f"Bearer {response.json()['access_token']}"}
-
+    return _register_test_account(f"pytest-{_uuid.uuid4()}@misol.uz")
 
 if main.ENABLE_AUTH:
     AUTH_HEADERS = _register_test_user()
@@ -236,6 +251,69 @@ def test_chat_requires_auth_when_enabled():
     assert response.status_code == 401
 
 
+def test_legacy_register_endpoint_cannot_bypass_email_verification():
+    if not main.ENABLE_AUTH:
+        return
+    import uuid as _uuid
+    response = client.post(
+        "/auth/register",
+        json={
+            "ism": "Fake",
+            "email": f"fake-{_uuid.uuid4()}@example.com",
+            "password": "pytest-parol-1234",
+            "accepted_terms": True,
+        },
+    )
+    assert response.status_code == 410
+
+
+def test_registration_does_not_create_user_before_email_otp(monkeypatch):
+    if not main.ENABLE_AUTH:
+        return
+    import uuid as _uuid
+    email = f"pending-{_uuid.uuid4()}@misol.uz"
+    sent = {}
+    monkeypatch.setattr(auth, "SMTP_HOST", "smtp.test")
+    monkeypatch.setattr(auth, "SMTP_USER", "test@example.com")
+    monkeypatch.setattr(auth, "SMTP_PASSWORD", "test-password")
+    monkeypatch.setattr(auth, "_send_email", lambda to, subject, body: sent.update({"body": body}))
+    start = client.post(
+        "/auth/register/start",
+        json={"ism": "Pending", "email": email, "password": "parol-123456", "accepted_terms": True},
+    )
+    assert start.status_code == 200
+    login_before_verify = client.post(
+        "/auth/login", data={"username": email, "password": "parol-123456"}
+    )
+    assert login_before_verify.status_code == 401
+    import re
+    code = re.search(r"tasdiqlash kodi: (\d{6})", sent["body"]).group(1)
+    verified = client.post(
+        "/auth/register/verify-email", json={"email": email, "code": code}
+    )
+    assert verified.status_code == 200
+    reused_code = client.post(
+        "/auth/register/verify-email", json={"email": email, "code": code}
+    )
+    assert reused_code.status_code == 400
+    login_after_verify = client.post(
+        "/auth/login", data={"username": email, "password": "parol-123456"}
+    )
+    assert login_after_verify.status_code == 200
+
+
+def test_google_login_rejects_unverified_email():
+    from fastapi import HTTPException
+    import pytest
+
+    with pytest.raises(HTTPException) as exc:
+        auth._verified_google_email({"email": "fake@example.com", "email_verified": False})
+    assert exc.value.status_code == 403
+    assert auth._verified_google_email(
+        {"email": "Verified@Example.com", "email_verified": True}
+    ) == "verified@example.com"
+
+
 def test_register_requires_accepted_terms():
     """accepted_terms=False (yoki yo'q) bo'lsa, ro'yxatdan o'tish rad
     etilishi kerak — "safety protokoli" kabi majburiy rozilik."""
@@ -317,11 +395,7 @@ def test_forgot_password_and_reset_flow(monkeypatch):
     monkeypatch.setattr(auth, "_send_email", fake_send_email)
 
     email = f"pytest-reset-{_uuid.uuid4()}@misol.uz"
-    register_res = client.post(
-        "/auth/register",
-        json={"ism": "Reset", "email": email, "password": "eski-parol-1234", "accepted_terms": True},
-    )
-    assert register_res.status_code == 200
+    _register_test_account(email, ism="Reset", password="eski-parol-1234")
 
     forgot_res = client.post("/auth/forgot-password", json={"email": email})
     assert forgot_res.status_code == 200
