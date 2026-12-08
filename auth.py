@@ -222,12 +222,6 @@ def _revoke_user_sessions(db, user_id: str, except_session_id: str | None = None
     return len(sessions)
 
 
-def _request_token(request: Request, bearer_token: str | None) -> tuple[str | None, bool]:
-    if bearer_token:
-        return bearer_token, False
-    if AUTH_COOKIE_MODE:
-        return request.cookies.get(AUTH_COOKIE_NAME), True
-    return None, False
 
 def _set_auth_cookies(response: Response, token: str) -> None:
     if not AUTH_COOKIE_MODE:
