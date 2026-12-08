@@ -1,20 +1,14 @@
 // sw.js — Apeiron uchun oddiy PWA service worker.
 //
-// MAQSAD: bu birinchi navbatda "o'rnatiladigan ilova" mezonini
-// qanoatlantirish uchun kerak (Chrome/Android PWA/TWA talab qiladi),
-// haqiqiy offline-suhbat imkoniyati emas — chunki chat/AI javoblari
-// tabiatan doim jonli serverga bog'liq.
-//
-// STRATEGIYA: tarmoq-birinchi (network-first). Onlayn bo'lganda foydalanuvchi
-// HAR DOIM eng yangi faylni oladi (eski keshlangan JS/CSS qolib ketishi —
-// bu loyihada avval haqiqiy muammo bo'lgan!). Faqat tarmoq butunlay
-// ishlamay qolganda (masalan signal yo'q joyda) keshdagi nusxaga
-// murojaat qilinadi. /chat, /auth va h.k. kabi API so'rovlari HECH
-// QACHON keshlanmaydi — ular doim jonli bo'lishi shart.
+// MAQSAD: o'rnatiladigan PWA/TWA uchun statik assetlarni boshqarish.
+// API javoblari, autentifikatsiyalangan so'rovlar va foydalanuvchiga
+// tegishli ma'lumotlar hech qachon service-worker cache'iga yozilmaydi.
 
 const CACHE_NAME = "apeiron-static-v1";
 
-const API_PATH_RE = /^\/(chat|auth|history|sessions|files|projects|google-docs|rate-limit|usage|health)(\/|$)/;
+// Legacy API yo'llari. Yangi API endpointlar /api/ ostida bo'ladi;
+// ularning barchasi quyida alohida ravishda cache'dan chiqariladi.
+const API_PATH_RE = /^\\/(chat|auth|history|sessions|files|projects|google-docs|rate-limit|usage|health)(\\/|$)/;
 
 self.addEventListener("install", (event) => {
   self.skipWaiting();
@@ -35,14 +29,22 @@ self.addEventListener("fetch", (event) => {
 
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
+
+  // Hech qanday API yoki Authorization bilan yuborilgan javobni
+  // offline cache'ga yozmaymiz (jumladan /api/workspace/*).
+  if (url.pathname === "/api" || url.pathname.startsWith("/api/")) return;
   if (API_PATH_RE.test(url.pathname)) return;
+  if (request.headers.has("Authorization")) return;
 
   event.respondWith(
     fetch(request)
       .then((response) => {
-        if (response && response.ok) {
-          const clone = response.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));
+        if (response && response.ok && response.type === "basic") {
+          const cacheControl = response.headers.get("Cache-Control") || "";
+          if (!/\\b(no-store|private)\\b/i.test(cacheControl)) {
+            const clone = response.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));
+          }
         }
         return response;
       })
