@@ -56,3 +56,34 @@ jobs:
           node --check frontend/provider-manager.js
           node --check frontend/agent-manager.js
           node --check frontend/i18n.js
+          python - <<'PY'
+          from html.parser import HTMLParser
+          from pathlib import Path
+          import subprocess
+
+          class InlineScripts(HTMLParser):
+              def __init__(self):
+                  super().__init__()
+                  self.capture = False
+                  self.parts = []
+
+              def handle_starttag(self, tag, attrs):
+                  if tag == "script" and not any(key == "src" for key, _ in attrs):
+                      self.capture = True
+                      self.parts.append("")
+
+              def handle_endtag(self, tag):
+                  if tag == "script":
+                      self.capture = False
+
+              def handle_data(self, data):
+                  if self.capture:
+                      self.parts[-1] += data
+
+          for name in ("settings.html", "login.html", "register.html", "index.html"):
+              parser = InlineScripts()
+              parser.feed(Path("frontend", name).read_text(encoding="utf-8"))
+              for script in parser.parts:
+                  if script.strip():
+                      subprocess.run(["node", "--check", "-"], input=script, text=True, check=True)
+          PY
