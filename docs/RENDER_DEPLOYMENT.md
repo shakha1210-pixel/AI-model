@@ -73,7 +73,7 @@ Set ALLOWED_ORIGINS to the exact public origin, for example:
 ALLOWED_ORIGINS=https://your-service-name.onrender.com
 ~~~
 
-Do not leave ALLOWED_ORIGINS=* in production.
+The application now fails at startup if `ENABLE_AUTH=true` and `ALLOWED_ORIGINS=*`. Use one or more exact origins (scheme + hostname + optional port only); paths and query strings are rejected. The CORS middleware also limits methods and request headers to those used by the app.
 
 
 Cookie sessiyalari `auth_sessions` jadvalida saqlanadi. Ilova har bir so'rovda sessiyaning bekor qilinmaganini tekshiradi. `/auth/sessions` faol sessiyalarni ko'rsatadi, `DELETE /auth/sessions/{id}` bitta sessiyani, `/auth/logout-all` esa barcha sessiyalarni bekor qiladi. Parol tiklanganda ham barcha avvalgi sessiyalar bekor qilinadi. Cookie autentifikatsiyasiga o'tishda eski, `jti` maydonisiz JWTlar qayta kirishni talab qiladi.
