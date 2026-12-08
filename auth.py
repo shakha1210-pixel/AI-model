@@ -22,7 +22,7 @@ from jose import JWTError, jwt
 from passlib.context import CryptContext
 from pydantic import BaseModel, EmailStr
 
-from database import PendingEmailVerification, SessionLocal, User, init_db
+from database import AuthSession, PendingEmailVerification, SessionLocal, User, init_db
 from rate_limiter import RateLimitExceeded, check_auth_rate_limit
 
 # TODO: bu maxfiy kalitni albatta o'zgartiring va faqat .env faylida saqlang!
@@ -155,18 +155,76 @@ def verify_password(password: str, password_hash: str) -> bool:
     return pwd_context.verify(password, password_hash)
 
 
-def create_access_token(user_id: str) -> str:
-    expire = datetime.datetime.utcnow() + datetime.timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
-    payload = {"sub": user_id, "exp": expire}
-    return jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALGORITHM)
+def create_access_token(user_id: str, db=None) -> str:
+    now = datetime.datetime.utcnow()
+    expire = now + datetime.timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
+    session_id = secrets.token_urlsafe(32)
+    payload = {"sub": user_id, "exp": expire, "jti": session_id}
+    token = jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALGORITHM)
+    session_record = AuthSession(
+        id=session_id,
+        user_id=user_id,
+        created_at=now,
+        expires_at=expire,
+    )
+    if db is not None:
+        db.add(session_record)
+        db.commit()
+    else:
+        with SessionLocal() as session_db:
+            session_db.add(session_record)
+            session_db.commit()
+    return token
 
 
-def _request_token(request: Request, bearer_token: str | None) -> tuple[str | None, bool]:
-    if bearer_token:
-        return bearer_token, False
+def _decode_active_session(token: str, db):
+    try:
+        payload = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGORITHM])
+    except JWTError:
+        return None
+    user_id = payload.get("sub")
+    session_id = payload.get("jti")
+    if not user_id or not session_id:
+        return None
+    now = datetime.datetime.utcnow()
+    session = db.get(AuthSession, session_id)
+    if (
+        not session
+        or session.user_id != user_id
+        or session.revoked_at is not None
+        or session.expires_at <= now
+    ):
+        return None
+    user = db.get(User, user_id)
+    if not user or not user.email_verified:
+        return None
+    return user, session
+
+
+def _token_from_request(request: Request) -> str | None:
     if AUTH_COOKIE_MODE:
-        return request.cookies.get(AUTH_COOKIE_NAME), True
-    return None, False
+        return request.cookies.get(AUTH_COOKIE_NAME)
+    authorization = request.headers.get("Authorization", "")
+    if authorization.lower().startswith("bearer "):
+        return authorization[7:].strip() or None
+    return None
+
+
+def _revoke_user_sessions(db, user_id: str, except_session_id: str | None = None) -> int:
+    now = datetime.datetime.utcnow()
+    query = db.query(AuthSession).filter(
+        AuthSession.user_id == user_id,
+        AuthSession.revoked_at.is_(None),
+        AuthSession.expires_at > now,
+    )
+    if except_session_id:
+        query = query.filter(AuthSession.id != except_session_id)
+    sessions = query.all()
+    for session in sessions:
+        session.revoked_at = now
+    return len(sessions)
+
+
 
 def _set_auth_cookies(response: Response, token: str) -> None:
     if not AUTH_COOKIE_MODE:
@@ -207,48 +265,33 @@ def get_current_user(
     )
     cookie_auth = AUTH_COOKIE_MODE
     if AUTH_COOKIE_MODE:
-        # Cookie rejimi yoqilgach, eski Bearer/localStorage tokenlari qabul qilinmaydi.
+        # Cookie rejimida faqat HttpOnly cookie qabul qilinadi.
         token = request.cookies.get(AUTH_COOKIE_NAME)
     if not token:
         raise unauthorized
     _validate_cookie_csrf(request, cookie_auth)
-    try:
-        payload = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGORITHM])
-        user_id = payload.get("sub")
-        if not user_id:
-            raise unauthorized
-    except JWTError:
-        raise unauthorized
 
     with SessionLocal() as db:
-        user = db.get(User, user_id)
-        if not user:
+        active = _decode_active_session(token, db)
+        if not active:
             raise unauthorized
-        return user
+        return active[0]
 
 
-def get_current_user_optional(request: Request, token: str | None = Depends(oauth2_scheme)) -> User | None:
-    """get_current_user()ga o'xshaydi, lekin token bo'lmasa yoki yaroqsiz
-    bo'lsa xato chiqarish o'rniga None qaytaradi. /chat kabi mehmon
-    foydalanuvchilarga ham ochiq endpointlarda, lekin token bo'lsa uni
-    tanib, sessiyani egasiga bog'lash uchun ishlatiladi."""
+def get_current_user_optional(
+    request: Request, token: str | None = Depends(oauth2_scheme)
+) -> User | None:
+    """Yaroqsiz yoki bekor qilingan sessiya bo'lsa None qaytaradi."""
     cookie_auth = AUTH_COOKIE_MODE
     if AUTH_COOKIE_MODE:
-        # Cookie rejimi yoqilgach, eski Bearer/localStorage tokenlari qabul qilinmaydi.
         token = request.cookies.get(AUTH_COOKIE_NAME)
     if not token:
         return None
     _validate_cookie_csrf(request, cookie_auth)
-    try:
-        payload = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGORITHM])
-        user_id = payload.get("sub")
-        if not user_id:
-            return None
-    except JWTError:
-        return None
 
     with SessionLocal() as db:
-        return db.get(User, user_id)
+        active = _decode_active_session(token, db)
+        return active[0] if active else None
 
 
 def _client_ip(request: Request) -> str:
@@ -368,7 +411,7 @@ def register_verify_email(payload: VerifyEmailRequest, request: Request, respons
         db.delete(pending)
         db.commit()
         db.refresh(user)
-        token = create_access_token(user.id)
+        token = create_access_token(user.id, db)
         _set_auth_cookies(response, token)
         return TokenResponse(access_token="" if AUTH_COOKIE_MODE else token)
 
@@ -402,7 +445,7 @@ def login(request: Request, response: Response, form_data: OAuth2PasswordRequest
             raise HTTPException(status_code=403, detail="Email manzili tasdiqlanmagan")
         if not verify_password(form_data.password, user.parol_hash):
             raise HTTPException(status_code=401, detail="Email yoki parol noto'g'ri")
-        token = create_access_token(user.id)
+        token = create_access_token(user.id, db)
         _set_auth_cookies(response, token)
         return TokenResponse(access_token="" if AUTH_COOKIE_MODE else token)
 
@@ -493,8 +536,12 @@ def reset_password(payload: ResetPasswordRequest) -> dict:
         if not user:
             raise HTTPException(status_code=400, detail="Foydalanuvchi topilmadi")
         user.parol_hash = hash_password(payload.new_password)
+        revoked_count = _revoke_user_sessions(db, user.id)
         db.commit()
-    return {"message": "Parol muvaffaqiyatli o'zgartirildi"}
+    return {
+        "message": "Parol muvaffaqiyatli o'zgartirildi",
+        "revoked_sessions": revoked_count,
+    }
 
 
 @router.get("/me")
@@ -646,7 +693,7 @@ async def google_callback(
             db.commit()
             db.refresh(user)
 
-        access_token = create_access_token(user.id)
+        access_token = create_access_token(user.id, db)
 
     # To'liq tokenni URL'ga qo'shish o'rniga qisqa muddatli bir martalik
     # kod yuboramiz — login.html buni POST /auth/google/exchange orqali
@@ -676,8 +723,94 @@ def session_config() -> dict:
     return {"cookie_auth_enabled": AUTH_COOKIE_MODE}
 
 
+@router.get("/sessions")
+def list_auth_sessions(
+    request: Request, current_user: User = Depends(get_current_user)
+) -> dict:
+    token = _token_from_request(request)
+    current_session_id = None
+    if token:
+        try:
+            current_session_id = jwt.decode(
+                token, JWT_SECRET, algorithms=[JWT_ALGORITHM]
+            ).get("jti")
+        except JWTError:
+            pass
+    now = datetime.datetime.utcnow()
+    with SessionLocal() as db:
+        sessions = (
+            db.query(AuthSession)
+            .filter(
+                AuthSession.user_id == current_user.id,
+                AuthSession.revoked_at.is_(None),
+                AuthSession.expires_at > now,
+            )
+            .order_by(AuthSession.created_at.desc())
+            .all()
+        )
+        return {
+            "sessions": [
+                {
+                    "id": item.id,
+                    "created_at": item.created_at.isoformat() + "Z",
+                    "expires_at": item.expires_at.isoformat() + "Z",
+                    "current": item.id == current_session_id,
+                }
+                for item in sessions
+            ]
+        }
+
+
+@router.delete("/sessions/{session_id}")
+def revoke_auth_session(
+    session_id: str,
+    request: Request,
+    response: Response,
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    token = _token_from_request(request)
+    current_session_id = None
+    if token:
+        try:
+            current_session_id = jwt.decode(
+                token, JWT_SECRET, algorithms=[JWT_ALGORITHM]
+            ).get("jti")
+        except JWTError:
+            pass
+    with SessionLocal() as db:
+        session = db.get(AuthSession, session_id)
+        if not session or session.user_id != current_user.id:
+            raise HTTPException(status_code=404, detail="Sessiya topilmadi.")
+        if session.revoked_at is None:
+            session.revoked_at = datetime.datetime.utcnow()
+            db.commit()
+    if session_id == current_session_id:
+        _clear_auth_cookies(response)
+    return {"message": "Sessiya bekor qilindi.", "current_session": session_id == current_session_id}
+
+
+@router.post("/logout-all")
+def logout_all(
+    response: Response, current_user: User = Depends(get_current_user)
+) -> dict:
+    with SessionLocal() as db:
+        revoked_count = _revoke_user_sessions(db, current_user.id)
+        db.commit()
+    _clear_auth_cookies(response)
+    return {"message": "Barcha sessiyalar yakunlandi.", "revoked_sessions": revoked_count}
+
+
 @router.post("/logout")
 def logout(request: Request, response: Response) -> dict:
     _validate_cookie_csrf(request, AUTH_COOKIE_NAME in request.cookies)
+    token = _token_from_request(request)
+    revoked = False
+    if token:
+        with SessionLocal() as db:
+            active = _decode_active_session(token, db)
+            if active:
+                active[1].revoked_at = datetime.datetime.utcnow()
+                db.commit()
+                revoked = True
     _clear_auth_cookies(response)
-    return {"message": "Sessiya yakunlandi."}
+    return {"message": "Sessiya yakunlandi.", "revoked": revoked}

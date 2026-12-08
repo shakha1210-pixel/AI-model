@@ -75,6 +75,9 @@ ALLOWED_ORIGINS=https://your-service-name.onrender.com
 
 Do not leave ALLOWED_ORIGINS=* in production.
 
+
+Cookie sessiyalari `auth_sessions` jadvalida saqlanadi. Ilova har bir so'rovda sessiyaning bekor qilinmaganini tekshiradi. `/auth/sessions` faol sessiyalarni ko'rsatadi, `DELETE /auth/sessions/{id}` bitta sessiyani, `/auth/logout-all` esa barcha sessiyalarni bekor qiladi. Parol tiklanganda ham barcha avvalgi sessiyalar bekor qilinadi. Cookie autentifikatsiyasiga o'tishda eski, `jti` maydonisiz JWTlar qayta kirishni talab qiladi.
+
 ## 4. AI provider credentials
 
 Add only the providers you plan to use:

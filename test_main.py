@@ -403,7 +403,7 @@ def test_forgot_password_and_reset_flow(monkeypatch):
     monkeypatch.setattr(auth, "_send_email", fake_send_email)
 
     email = f"pytest-reset-{_uuid.uuid4()}@misol.uz"
-    _register_test_account(email, ism="Reset", password="eski-parol-1234")
+    old_session_headers = _register_test_account(email, ism="Reset", password="eski-parol-1234")
 
     forgot_res = client.post("/auth/forgot-password", json={"email": email})
     assert forgot_res.status_code == 200
@@ -417,6 +417,8 @@ def test_forgot_password_and_reset_flow(monkeypatch):
         "/auth/reset-password", json={"token": token, "new_password": "yangi-parol-5678"}
     )
     assert reset_res.status_code == 200
+    # Parol tiklangach, avvalgi qurilmalardagi sessiyalar ham bekor qilinadi.
+    assert client.get("/auth/me", headers=old_session_headers).status_code == 401
 
     # Token bir martalik — qayta ishlatilganda rad etilishi kerak
     reuse_res = client.post(
@@ -1111,3 +1113,75 @@ def test_httponly_cookie_auth_and_csrf(monkeypatch):
     )
     assert logout_response.status_code == 200
     assert cookie_client.get("/auth/me").status_code == 401
+
+def test_auth_session_revoked_on_logout():
+    import uuid
+
+    email = f"revoke-{uuid.uuid4().hex[:10]}@misol.uz"
+    headers = _register_test_account(email)
+    listed = client.get("/auth/sessions", headers=headers)
+    assert listed.status_code == 200, listed.text
+    sessions = listed.json()["sessions"]
+    assert len(sessions) == 1
+    assert sessions[0]["current"] is True
+
+    logout = client.post("/auth/logout", headers=headers)
+    assert logout.status_code == 200
+    assert logout.json()["revoked"] is True
+    assert client.get("/auth/me", headers=headers).status_code == 401
+    assert client.get("/auth/sessions", headers=headers).status_code == 401
+
+
+def test_logout_all_revokes_every_user_session():
+    import uuid
+
+    email = f"revokeall-{uuid.uuid4().hex[:10]}@misol.uz"
+    first_headers = _register_test_account(email)
+    second_login = client.post(
+        "/auth/login", data={"username": email, "password": "pytest-parol-1234"}
+    )
+    assert second_login.status_code == 200
+    second_headers = {"Authorization": f"Bearer {second_login.json()['access_token']}"}
+
+    before = client.get("/auth/sessions", headers=first_headers)
+    assert before.status_code == 200
+    assert len(before.json()["sessions"]) == 2
+
+    result = client.post("/auth/logout-all", headers=first_headers)
+    assert result.status_code == 200
+    assert result.json()["revoked_sessions"] == 2
+    assert client.get("/auth/me", headers=first_headers).status_code == 401
+    assert client.get("/auth/me", headers=second_headers).status_code == 401
+
+
+def test_user_cannot_revoke_another_users_session():
+    import uuid
+
+    owner_headers = _register_test_account(f"owner-{uuid.uuid4().hex[:10]}@misol.uz")
+    other_headers = _register_test_account(f"other-{uuid.uuid4().hex[:10]}@misol.uz")
+    owner_sessions = client.get("/auth/sessions", headers=owner_headers).json()["sessions"]
+    session_id = owner_sessions[0]["id"]
+
+    attempt = client.delete(f"/auth/sessions/{session_id}", headers=other_headers)
+    assert attempt.status_code == 404
+    assert client.get("/auth/me", headers=owner_headers).status_code == 200
+
+def test_user_can_revoke_one_of_their_other_sessions():
+    import uuid
+
+    email = f"revoke-one-{uuid.uuid4().hex[:10]}@misol.uz"
+    current_headers = _register_test_account(email)
+    second_login = client.post(
+        "/auth/login", data={"username": email, "password": "pytest-parol-1234"}
+    )
+    assert second_login.status_code == 200
+    second_headers = {"Authorization": f"Bearer {second_login.json()['access_token']}"}
+
+    sessions = client.get("/auth/sessions", headers=current_headers).json()["sessions"]
+    other = next(item for item in sessions if not item["current"])
+    revoked = client.delete(f"/auth/sessions/{other['id']}", headers=current_headers)
+    assert revoked.status_code == 200
+    assert client.get("/auth/me", headers=second_headers).status_code == 401
+    assert client.get("/auth/me", headers=current_headers).status_code == 200
+
+

@@ -50,6 +50,18 @@ class User(Base):
     agents = relationship("Agent", back_populates="user", cascade="all, delete-orphan")
 
 
+class AuthSession(Base):
+    """Bitta qurilma/brauzer uchun bekor qilinishi mumkin bo'lgan autentifikatsiya sessiyasi."""
+
+    __tablename__ = "auth_sessions"
+
+    id = Column(String, primary_key=True)  # JWT jti
+    user_id = Column(String, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False)
+    expires_at = Column(DateTime, nullable=False, index=True)
+    revoked_at = Column(DateTime, nullable=True, index=True)
+
+
 class PendingEmailVerification(Base):
     """Email OTP bilan tasdiqlanishi kutilayotgan ro'yxatdan o'tish."""
 

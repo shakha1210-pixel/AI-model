@@ -75,6 +75,18 @@
           <p id="profile-save-status" class="auth-note" hidden></p>
         </section>
 
+        <section class="settings-group" aria-labelledby="auth-sessions-title">
+          <p class="section-label" id="auth-sessions-title" data-i18n="settings.sessions.title">Faol sessiyalar</p>
+          <p class="auth-note" data-i18n="settings.sessions.desc">Hisobingiz ochiq turgan brauzer va qurilmalarni boshqaring.</p>
+          <div id="auth-session-list" class="agent-builder__list" aria-live="polite">
+            <p class="auth-note" data-i18n="settings.sessions.loading">Sessiyalar yuklanmoqda…</p>
+          </div>
+          <div class="settings-row" style="justify-content:flex-end;">
+            <button type="button" class="btn btn--ghost" id="auth-logout-all-btn" data-i18n="settings.sessions.logoutAll">Barcha qurilmalardan chiqish</button>
+          </div>
+          <p id="auth-sessions-status" class="auth-note" role="status" aria-live="polite" hidden></p>
+        </section>
+
         <p class="auth-note">
           <a href="terms.html" data-i18n="nav.terms">Foydalanish shartlari</a>
         </p>
@@ -320,7 +332,7 @@
     </main>
   </div>
 
-  <script src="auth-fetch.js?v=12"></script>
+  <script src="auth-fetch.js?v=13"></script>
   <script src="provider-manager.js?v=1"></script>
   <script src="agent-manager.js?v=1"></script>
   <script src="ascii-bg.js?v=11"></script>
@@ -398,6 +410,101 @@
     voiceToggle.addEventListener("change", () => {
       localStorage.setItem("voice_enabled", voiceToggle.checked ? "true" : "false");
     });
+
+ 
+    // --- Xavfsizlik: faol sessiyalarni boshqarish --------------------
+    (function () {
+      const listEl = document.getElementById("auth-session-list");
+      const logoutAllBtn = document.getElementById("auth-logout-all-btn");
+      const statusEl = document.getElementById("auth-sessions-status");
+      if (!listEl || !logoutAllBtn) return;
+
+      const authFetch = window.AuthFetch.authFetch;
+      const t = (key) => I18N.t(key);
+      const formatDate = (value) => {
+        const date = new Date(value);
+        return Number.isNaN(date.getTime()) ? value : new Intl.DateTimeFormat(
+          I18N.currentLang(), { dateStyle: "medium", timeStyle: "short" }
+        ).format(date);
+      };
+
+      async function loadSessions() {
+        listEl.replaceChildren();
+        const loading = document.createElement("p");
+        loading.className = "auth-note";
+        loading.textContent = t("settings.sessions.loading");
+        listEl.appendChild(loading);
+        try {
+          const response = await authFetch("/auth/sessions");
+          if (!response.ok) throw new Error(t("settings.sessions.loadFailed"));
+          const data = await response.json();
+          listEl.replaceChildren();
+          if (!data.sessions || data.sessions.length === 0) {
+            const empty = document.createElement("p");
+            empty.className = "auth-note";
+            empty.textContent = t("settings.sessions.empty");
+            listEl.appendChild(empty);
+            return;
+          }
+          data.sessions.forEach((session) => {
+            const row = document.createElement("div");
+            row.className = "settings-row";
+            row.style.gap = "12px";
+            const info = document.createElement("div");
+            info.className = "settings-row__text";
+            const title = document.createElement("span");
+            title.className = "settings-row__title";
+            title.textContent = session.current ? t("settings.sessions.current") : t("settings.sessions.other");
+            const detail = document.createElement("span");
+            detail.className = "settings-row__desc";
+            detail.textContent = t("settings.sessions.created") + ": " + formatDate(session.created_at);
+            info.append(title, detail);
+            const revoke = document.createElement("button");
+            revoke.type = "button";
+            revoke.className = "btn btn--ghost btn--small";
+            revoke.textContent = t("settings.sessions.revoke");
+            revoke.disabled = session.current;
+            revoke.addEventListener("click", async () => {
+              revoke.disabled = true;
+              try {
+                const result = await authFetch("/auth/sessions/" + encodeURIComponent(session.id), { method: "DELETE" });
+                if (!result.ok) throw new Error(t("settings.sessions.revokeFailed"));
+                if (session.current) window.AuthFetch.goToLogin();
+                await loadSessions();
+              } catch (error) {
+                statusEl.textContent = error.message;
+                statusEl.hidden = false;
+                revoke.disabled = false;
+              }
+            });
+            row.append(info, revoke);
+            listEl.appendChild(row);
+          });
+        } catch (error) {
+          listEl.replaceChildren();
+          const message = document.createElement("p");
+          message.className = "auth-note";
+          message.textContent = error.message;
+          listEl.appendChild(message);
+        }
+      }
+
+      logoutAllBtn.addEventListener("click", async () => {
+        if (!window.confirm(t("settings.sessions.confirmLogoutAll"))) return;
+        logoutAllBtn.disabled = true;
+        try {
+          const response = await authFetch("/auth/logout-all", { method: "POST" });
+          if (!response.ok) throw new Error(t("settings.sessions.revokeFailed"));
+          window.AuthFetch.goToLogin();
+        } catch (error) {
+          statusEl.textContent = error.message;
+          statusEl.hidden = false;
+          logoutAllBtn.disabled = false;
+        }
+      });
+
+      loadSessions();
+    })();
 
     // --- Til tanlovi: 6 ta til to'liq tarjima bilan ishlaydi, qolganlari
     // hozircha "(tez orada)" belgisi bilan tanlab bo'lmaydigan holatda ---
