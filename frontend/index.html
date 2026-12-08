@@ -21,7 +21,7 @@
     // localStorage o'qishda xato chiqsa ham (masalan ba'zi mobil
     // brauzer sozlamalarida) xavfsiz tomonga — login.html'ga — o'tamiz.
     try {
-      if (!localStorage.getItem("access_token") && !document.cookie.split("; ").some((part) => part.startsWith("apeiron_session=1"))) {
+      if (!localStorage.getItem("access_token") && !document.cookie.split("; ").some((part) => part.startsWith("apeiron_session_hint=1"))) {
         window.location.href = "login.html";
       }
     } catch (e) {
