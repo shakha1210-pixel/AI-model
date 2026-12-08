@@ -62,6 +62,18 @@ class AuthSession(Base):
     revoked_at = Column(DateTime, nullable=True, index=True)
 
 
+class PasswordResetToken(Base):
+    """Bir martalik parol tiklash tokeni; xom token hech qachon bazaga yozilmaydi."""
+
+    __tablename__ = "password_reset_tokens"
+
+    token_hash = Column(String(64), primary_key=True)
+    user_id = Column(String, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False)
+    expires_at = Column(DateTime, nullable=False, index=True)
+    used_at = Column(DateTime, nullable=True)
+
+
 class PendingEmailVerification(Base):
     """Email OTP bilan tasdiqlanishi kutilayotgan ro'yxatdan o'tish."""
 
