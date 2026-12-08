@@ -171,7 +171,7 @@ def _request_token(request: Request, bearer_token: str | None) -> tuple[str | No
 def _set_auth_cookies(response: Response, token: str) -> None:
     if not AUTH_COOKIE_MODE:
         return
-    csrf = secrets.token_urlsafe(32)
+    csrf = hmac.new(JWT_SECRET.encode("utf-8"), token.encode("utf-8"), hashlib.sha256).hexdigest()
     common = {"secure": AUTH_COOKIE_SECURE, "samesite": "lax", "path": "/", "max_age": ACCESS_TOKEN_EXPIRE_MINUTES * 60}
     response.set_cookie(AUTH_COOKIE_NAME, token, httponly=True, **common)
     response.set_cookie(CSRF_COOKIE_NAME, csrf, httponly=False, **common)
@@ -186,7 +186,17 @@ def _validate_cookie_csrf(request: Request, cookie_auth: bool) -> None:
         return
     cookie = request.cookies.get(CSRF_COOKIE_NAME, "")
     header = request.headers.get("X-CSRF-Token", "")
-    if not cookie or not header or not hmac.compare_digest(cookie, header):
+    session_token = request.cookies.get(AUTH_COOKIE_NAME, "")
+    expected = hmac.new(
+        JWT_SECRET.encode("utf-8"), session_token.encode("utf-8"), hashlib.sha256
+    ).hexdigest()
+    if (
+        not cookie
+        or not header
+        or not session_token
+        or not hmac.compare_digest(cookie, header)
+        or not hmac.compare_digest(cookie, expected)
+    ):
         raise HTTPException(status_code=403, detail="CSRF tekshiruvi muvaffaqiyatsiz.")
 
 def get_current_user(
