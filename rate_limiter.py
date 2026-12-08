@@ -1,76 +1,134 @@
-"""
-rate_limiter.py — Foydalanuvchi so'rovlarini cheklash (xarajatni nazorat qilish
-VA login'ga brute-force hujumlardan himoya)
+"""Shared, Redis-backed sliding-window rate limits with a local development fallback."""
 
-Sodda "sliding window" (siljiydigan oyna) algoritmi — xotirada ishlaydi.
-
-Ikki xil rejim bor:
-  1) check_rate_limit()      — /chat uchun, faqat ENABLE_RATE_LIMIT=true
-     bo'lganda main.py orqali ishga tushiriladi (xarajatni nazorat qilish).
-  2) check_auth_rate_limit() — /auth/login va /auth/register uchun, ENABLE_AUTH
-     yoqilgan bo'lsa HAR DOIM faol (ENABLE_RATE_LIMIT'ga bog'liq emas) —
-     chunki login brute-force himoyasi ixtiyoriy "cost control" emas,
-     balki asosiy xavfsizlik talabi.
-
-DIQQAT: bu xotirada ishlagani uchun (1) server qayta ishga tushsa hisoblagich
-nolga tushadi, (2) bir nechta server nusxasi (masalan Docker'da 2+ replika)
-ishlatilsa har biri o'z hisobini yuritadi. Katta loyihalar uchun Redis
-asosidagi cheklovchi (masalan `slowapi` yoki `redis` kutubxonasi bilan)
-ishlatish tavsiya etiladi.
-"""
-
+import hashlib
 import os
+import threading
 import time
+import uuid
 from collections import defaultdict, deque
 
 MAX_REQUESTS = int(os.getenv("RATE_LIMIT_MAX_REQUESTS", "20"))
 WINDOW_SECONDS = int(os.getenv("RATE_LIMIT_WINDOW_SECONDS", "60"))
-
-# Login/register uchun ancha qattiqroq standart chegara — oddiy foydalanuvchi
-# 5 daqiqada 8 martadan ortiq kirish urinishi qilmaydi, lekin brute-force
-# skript (soniyasiga o'nlab urinish) darhol to'xtatiladi.
 AUTH_MAX_REQUESTS = int(os.getenv("AUTH_RATE_LIMIT_MAX_REQUESTS", "8"))
 AUTH_WINDOW_SECONDS = int(os.getenv("AUTH_RATE_LIMIT_WINDOW_SECONDS", "300"))
+REDIS_URL = os.getenv("REDIS_URL", "").strip()
 
 _buckets: dict[str, dict[str, deque]] = defaultdict(lambda: defaultdict(deque))
+_redis_client = None
+_redis_client_lock = threading.Lock()
+
+SLIDING_WINDOW_SCRIPT = r'''
+local key = KEYS[1]
+local now_ms = tonumber(ARGV[1])
+local window_ms = tonumber(ARGV[2])
+local max_requests = tonumber(ARGV[3])
+local member = ARGV[4]
+redis.call('ZREMRANGEBYSCORE', key, '-inf', now_ms - window_ms)
+local used = redis.call('ZCARD', key)
+if used >= max_requests then
+  return {0, used}
+end
+redis.call('ZADD', key, now_ms, member)
+redis.call('PEXPIRE', key, window_ms)
+return {1, used + 1}
+'''
 
 
 class RateLimitExceeded(Exception):
     pass
 
 
-def _check(bucket: str, client_key: str, max_requests: int, window_seconds: int) -> None:
+class RateLimitBackendUnavailable(Exception):
+    pass
+
+
+def _get_redis_client():
+    global _redis_client
+    if not REDIS_URL:
+        return None
+    if _redis_client is None:
+        with _redis_client_lock:
+            if _redis_client is None:
+                try:
+                    from redis import Redis
+                    _redis_client = Redis.from_url(
+                        REDIS_URL,
+                        decode_responses=True,
+                        socket_connect_timeout=2,
+                        socket_timeout=2,
+                        retry_on_timeout=False,
+                        health_check_interval=30,
+                    )
+                except Exception as exc:
+                    raise RateLimitBackendUnavailable("Rate limit Redis backend is unavailable.") from exc
+    return _redis_client
+
+
+def _redis_key(bucket: str, client_key: str) -> str:
+    digest = hashlib.sha256(client_key.encode("utf-8")).hexdigest()
+    return f"apeiron:rate-limit:{bucket}:{digest}"
+
+
+def _memory_check(bucket: str, client_key: str, max_requests: int, window_seconds: int) -> None:
     now = time.monotonic()
     window = _buckets[bucket][client_key]
-
     while window and now - window[0] > window_seconds:
         window.popleft()
-
     if len(window) >= max_requests:
         raise RateLimitExceeded(
             f"Juda ko'p so'rov yubordingiz. {window_seconds} soniyada "
             f"ko'pi bilan {max_requests} ta so'rov yuborish mumkin."
         )
-
     window.append(now)
 
 
+def _check(bucket: str, client_key: str, max_requests: int, window_seconds: int) -> None:
+    redis_client = _get_redis_client()
+    if redis_client is None:
+        _memory_check(bucket, client_key, max_requests, window_seconds)
+        return
+    now_ms = int(time.time() * 1000)
+    try:
+        allowed, _used = redis_client.eval(
+            SLIDING_WINDOW_SCRIPT,
+            1,
+            _redis_key(bucket, client_key),
+            now_ms,
+            window_seconds * 1000,
+            max_requests,
+            uuid.uuid4().hex,
+        )
+    except Exception as exc:
+        raise RateLimitBackendUnavailable("Rate limit Redis backend is unavailable.") from exc
+    if int(allowed) != 1:
+        raise RateLimitExceeded(
+            f"Juda ko'p so'rov yubordingiz. {window_seconds} soniyada "
+            f"ko'pi bilan {max_requests} ta so'rov yuborish mumkin."
+        )
+
+
 def check_rate_limit(client_key: str) -> None:
-    """client_key limitdan oshib ketgan bo'lsa RateLimitExceeded chiqaradi.
-    /chat endpointi uchun — faqat ENABLE_RATE_LIMIT=true bo'lsa chaqiriladi."""
+    """Apply the /chat cost-control limit."""
     _check("chat", client_key, MAX_REQUESTS, WINDOW_SECONDS)
 
 
 def get_status(client_key: str) -> dict:
-    """client_key uchun joriy holatni qaytaradi (so'rov yubormasdan) —
-    frontend'dagi cheklov ko'rsatkichi (rate-limit-badge) shu orqali
-    ishlaydi. Eski (window_seconds'dan chiqib ketgan) yozuvlarni
-    tozalab, keyin qolgan/limit sonlarini hisoblaydi."""
-    now = time.monotonic()
-    window = _buckets["chat"][client_key]
-    while window and now - window[0] > WINDOW_SECONDS:
-        window.popleft()
-    used = len(window)
+    """Return current /chat usage without consuming a request."""
+    redis_client = _get_redis_client()
+    if redis_client is None:
+        now = time.monotonic()
+        window = _buckets["chat"][client_key]
+        while window and now - window[0] > WINDOW_SECONDS:
+            window.popleft()
+        used = len(window)
+    else:
+        now_ms = int(time.time() * 1000)
+        key = _redis_key("chat", client_key)
+        try:
+            redis_client.zremrangebyscore(key, "-inf", now_ms - WINDOW_SECONDS * 1000)
+            used = int(redis_client.zcard(key))
+        except Exception as exc:
+            raise RateLimitBackendUnavailable("Rate limit Redis backend is unavailable.") from exc
     return {
         "remaining": max(0, MAX_REQUESTS - used),
         "max_requests": MAX_REQUESTS,
@@ -79,6 +137,5 @@ def get_status(client_key: str) -> dict:
 
 
 def check_auth_rate_limit(client_key: str) -> None:
-    """Login/register uchun brute-force himoyasi — ENABLE_AUTH yoqilgan
-    bo'lsa HAR DOIM faol, ENABLE_RATE_LIMIT bayrog'iga bog'liq emas."""
+    """Apply the mandatory login/registration brute-force limit."""
     _check("auth", client_key, AUTH_MAX_REQUESTS, AUTH_WINDOW_SECONDS)

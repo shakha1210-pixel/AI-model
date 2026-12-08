@@ -1214,3 +1214,63 @@ def test_cors_preflight_rejects_unconfigured_origin():
     headers["Origin"] = "https://attacker.invalid"
     denied = client.options("/auth/me", headers=headers)
     assert denied.status_code == 400
+
+def test_redis_rate_limiter_uses_atomic_sliding_window(monkeypatch):
+    import pytest
+    import rate_limiter
+
+    class FakeRedis:
+        def __init__(self):
+            self.eval_result = [1, 4]
+            self.eval_args = None
+        def eval(self, *args):
+            self.eval_args = args
+            return self.eval_result
+        def zremrangebyscore(self, *args):
+            self.trim_args = args
+        def zcard(self, *args):
+            return 3
+
+    fake = FakeRedis()
+    monkeypatch.setattr(rate_limiter, "REDIS_URL", "redis://fake")
+    monkeypatch.setattr(rate_limiter, "_redis_client", fake)
+    rate_limiter.check_rate_limit("203.0.113.10")
+    assert fake.eval_args[0] == rate_limiter.SLIDING_WINDOW_SCRIPT
+    assert fake.eval_args[1] == 1
+    assert fake.eval_args[2].startswith("apeiron:rate-limit:chat:")
+
+    fake.eval_result = [0, 20]
+    with pytest.raises(rate_limiter.RateLimitExceeded):
+        rate_limiter.check_rate_limit("203.0.113.10")
+
+    status = rate_limiter.get_status(
+        "203.0.113.10"
+    )
+    assert status["remaining"] == rate_limiter.MAX_REQUESTS - 3
+
+
+def test_redis_rate_limiter_fails_closed_when_backend_is_down(monkeypatch):
+    import pytest
+    import rate_limiter
+
+    class BrokenRedis:
+        def eval(self, *args):
+            raise OSError("connection refused")
+
+    monkeypatch.setattr(rate_limiter, "REDIS_URL", "redis://fake")
+    monkeypatch.setattr(rate_limiter, "_redis_client", BrokenRedis())
+    with pytest.raises(rate_limiter.RateLimitBackendUnavailable):
+        rate_limiter.check_auth_rate_limit("203.0.113.11")
+
+def test_auth_endpoints_fail_closed_when_rate_limit_backend_is_unavailable(monkeypatch):
+    def backend_down(_client_key):
+        raise auth.RateLimitBackendUnavailable("redis unavailable")
+
+    monkeypatch.setattr(auth, "check_auth_rate_limit", backend_down)
+    response = client.post("/auth/register/start", json={
+        "ism": "Rate Limit",
+        "email": "rate-limit-backend@misol.uz",
+        "password": "yetarli-parol-123",
+        "accepted_terms": True,
+    })
+    assert response.status_code == 503

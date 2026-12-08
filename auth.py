@@ -23,7 +23,7 @@ from passlib.context import CryptContext
 from pydantic import BaseModel, EmailStr
 
 from database import AuthSession, PendingEmailVerification, SessionLocal, User, init_db
-from rate_limiter import RateLimitExceeded, check_auth_rate_limit
+from rate_limiter import RateLimitBackendUnavailable, RateLimitExceeded, check_auth_rate_limit
 
 # TODO: bu maxfiy kalitni albatta o'zgartiring va faqat .env faylida saqlang!
 _DEFAULT_JWT_SECRET = "CHANGE_ME_random_secret_key"
@@ -298,6 +298,16 @@ def _client_ip(request: Request) -> str:
     return request.client.host if request.client else "noma'lum"
 
 
+def _enforce_auth_rate_limit(request: Request) -> None:
+    try:
+        check_auth_rate_limit(_client_ip(request))
+    except RateLimitExceeded as exc:
+        raise HTTPException(status_code=429, detail=str(exc)) from exc
+    except RateLimitBackendUnavailable as exc:
+        logger.error("Rate limit backend unavailable; rejecting authentication request.")
+        raise HTTPException(status_code=503, detail="Autentifikatsiya vaqtincha mavjud emas. Keyinroq urinib ko'ring.") from exc
+
+
 def _email_otp_hash(email: str, code: str) -> str:
     message = f"{email.lower()}:{code}".encode("utf-8")
     return hmac.new(JWT_SECRET.encode("utf-8"), message, hashlib.sha256).hexdigest()
@@ -306,10 +316,7 @@ def _email_otp_hash(email: str, code: str) -> str:
 @router.post("/register/start")
 def register_start(payload: RegisterRequest, request: Request) -> dict:
     """Yangi hisob uchun OTP yuboradi; bu bosqichda User yoki JWT yaratilmaydi."""
-    try:
-        check_auth_rate_limit(_client_ip(request))
-    except RateLimitExceeded as exc:
-        raise HTTPException(status_code=429, detail=str(exc)) from exc
+    _enforce_auth_rate_limit(request)
 
     if not payload.accepted_terms:
         raise HTTPException(status_code=400, detail="Ro'yxatdan o'tish uchun foydalanish shartlariga rozilik shart")
@@ -369,10 +376,7 @@ def register_start(payload: RegisterRequest, request: Request) -> dict:
 
 @router.post("/register/verify-email", response_model=TokenResponse)
 def register_verify_email(payload: VerifyEmailRequest, request: Request, response: Response) -> TokenResponse:
-    try:
-        check_auth_rate_limit(_client_ip(request))
-    except RateLimitExceeded as exc:
-        raise HTTPException(status_code=429, detail=str(exc)) from exc
+    _enforce_auth_rate_limit(request)
 
     email = str(payload.email).strip().lower()
     if not payload.code.isdigit() or len(payload.code) != 6:
@@ -429,10 +433,7 @@ def login(request: Request, response: Response, form_data: OAuth2PasswordRequest
     # Brute-force himoyasi: bir IP manzil belgilangan vaqt oynasida cheklangan
     # sondagina login urinishi qila oladi — ENABLE_AUTH yoqilgan bo'lsa HAR
     # DOIM faol (ENABLE_RATE_LIMIT bayrog'iga bog'liq emas).
-    try:
-        check_auth_rate_limit(_client_ip(request))
-    except RateLimitExceeded as exc:
-        raise HTTPException(status_code=429, detail=str(exc)) from exc
+    _enforce_auth_rate_limit(request)
 
     with SessionLocal() as db:
         user = db.query(User).filter(User.email == form_data.username).first()
@@ -485,10 +486,7 @@ def forgot_password(payload: ForgotPasswordRequest, request: Request) -> dict:
     ro'yxatdan o'tganmi yoki yo'qmi — HAR DOIM bir xil (umumiy) javob
     qaytariladi, aks holda bu endpoint orqali ro'yxatdagi emaillarni
     "sanab chiqish" (enumeration) mumkin bo'lardi."""
-    try:
-        check_auth_rate_limit(_client_ip(request))
-    except RateLimitExceeded as exc:
-        raise HTTPException(status_code=429, detail=str(exc)) from exc
+    _enforce_auth_rate_limit(request)
 
     generic_response = {
         "message": "Agar bu email ro'yxatdan o'tgan bo'lsa, parolni tiklash havolasi yuborildi."

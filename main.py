@@ -744,7 +744,7 @@ async def prevent_private_response_caching(request: Request, call_next):
     return response
 
 if ENABLE_RATE_LIMIT:
-    from rate_limiter import RateLimitExceeded, check_rate_limit, get_status
+    from rate_limiter import RateLimitBackendUnavailable, RateLimitExceeded, check_rate_limit, get_status
 
     @app.middleware("http")
     async def rate_limit_middleware(request: Request, call_next):
@@ -754,6 +754,9 @@ if ENABLE_RATE_LIMIT:
                 check_rate_limit(client_key)
             except RateLimitExceeded as exc:
                 return JSONResponse(status_code=429, content={"detail": str(exc)})
+            except RateLimitBackendUnavailable:
+                logger.error("Rate limit backend unavailable; rejecting chat request.")
+                return JSONResponse(status_code=503, content={"detail": "Rate limit service temporarily unavailable."})
         return await call_next(request)
 
     # frontend/chat.js shu endpointni chaqirib "N/max so'rov" belgisini
@@ -761,9 +764,13 @@ if ENABLE_RATE_LIMIT:
     # bu route umuman ro'yxatdan o'tmaydi va frontend uni jimgina
     # yashiradi (404 sifatida qabul qilib).
     @app.get("/rate-limit/status")
-    async def rate_limit_status(request: Request) -> dict:
+    async def rate_limit_status(request: Request):
         client_key = request.client.host if request.client else "unknown"
-        return get_status(client_key)
+        try:
+            return get_status(client_key)
+        except RateLimitBackendUnavailable:
+            logger.error("Rate limit backend unavailable while reading status.")
+            return JSONResponse(status_code=503, content={"detail": "Rate limit service temporarily unavailable."})
 
 
 @app.get("/health")
