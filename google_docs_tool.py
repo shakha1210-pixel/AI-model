@@ -14,9 +14,10 @@ DIQQAT: shu OAuth client'ning Cloud Console > Clients > Authorized redirect
 URIs ro'yxatiga quyidagi GOOGLE_DOCS_REDIRECT_URI qiymatini QO'SHISH kerak —
 mavjud login redirect URI'ni o'chirmang, ikkalasi ham kerak bo'ladi.
 
-Tokenlar xotirada (RAM) saqlanadi — server qayta ishga tushsa, foydalanuvchi
-qayta ulanishi kerak bo'ladi. Ko'p nusxali (replika) deploy uchun Redis
-kabi umumiy xotiraga o'tkazish tavsiya etiladi.
+Google OAuth state Redis sozlangan bo'lsa server nusxalari orasida umumiy
+saqlanadi. Google API tokenlari esa hozircha jarayon xotirasida qoladi —
+server qayta ishga tushsa yoki boshqa replika so'rovni olsa, qayta ulanish
+kerak bo'lishi mumkin.
 """
 
 import datetime
