@@ -409,9 +409,15 @@ def test_forgot_password_and_reset_flow(monkeypatch):
     assert forgot_res.status_code == 200
     assert sent["to"] == email
 
-    # Token to'g'ridan-to'g'ri xotiradagi lug'atdan olinadi (email matnini
-    # parslashning hojati yo'q) — eng so'nggi qo'shilgan token shu foydalanuvchiga tegishli.
-    token = list(auth._pending_reset_tokens.keys())[-1]
+    # Email matnidagi fragmentdan tokenni olamiz; bazada faqat HMAC hash saqlanishi kerak.
+    import re
+    token_match = re.search(r"#token=([A-Za-z0-9_-]+)", sent["body"])
+    assert token_match, sent["body"]
+    token = token_match.group(1)
+    with auth.SessionLocal() as db:
+        stored = db.get(auth.PasswordResetToken, auth._password_reset_token_hash(token))
+        assert stored is not None
+        assert stored.token_hash != token
 
     reset_res = client.post(
         "/auth/reset-password", json={"token": token, "new_password": "yangi-parol-5678"}
