@@ -550,25 +550,28 @@ def reset_password(payload: ResetPasswordRequest, request: Request) -> dict:
     _enforce_auth_rate_limit(request)
     if len(payload.new_password) < 6:
         raise HTTPException(status_code=400, detail="Parol kamida 6 belgidan iborat bo'lishi kerak")
+    if len(payload.new_password.encode("utf-8")) > 72:
+        raise HTTPException(status_code=400, detail="Parol 72 baytdan oshmasligi kerak")
 
     token_hash = _password_reset_token_hash(payload.token)
     now = datetime.datetime.utcnow()
     with SessionLocal() as db:
-        reset_record = db.get(PasswordResetToken, token_hash)
-        if (
-            not reset_record
-            or reset_record.used_at is not None
-            or reset_record.expires_at <= now
-        ):
+        # Atomik compare-and-set: parallel so'rovlardan faqat bittasi tokenni sarflaydi.
+        consumed = db.query(PasswordResetToken).filter(
+            PasswordResetToken.token_hash == token_hash,
+            PasswordResetToken.used_at.is_(None),
+            PasswordResetToken.expires_at > now,
+        ).update({PasswordResetToken.used_at: now}, synchronize_session=False)
+        if consumed != 1:
             raise HTTPException(status_code=400, detail="Havola yaroqsiz yoki muddati o'tgan")
 
-        user = db.get(User, reset_record.user_id)
+        reset_record = db.get(PasswordResetToken, token_hash)
+        user = db.get(User, reset_record.user_id) if reset_record else None
         if not user:
             raise HTTPException(status_code=400, detail="Foydalanuvchi topilmadi")
 
         user.parol_hash = hash_password(payload.new_password)
         revoked_count = _revoke_user_sessions(db, user.id)
-        reset_record.used_at = now
         # Bir marta muvaffaqiyatli reset qilingach, shu userning qolgan linklari ham bekor bo'ladi.
         other_tokens = db.query(PasswordResetToken).filter(
             PasswordResetToken.user_id == user.id,
