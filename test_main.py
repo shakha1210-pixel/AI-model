@@ -1050,7 +1050,8 @@ def test_google_docs_oauth_uses_random_one_time_state(monkeypatch):
     response = google_docs_tool.google_docs_connect("session-private-123")
     state = parse_qs(urlparse(response.headers["location"]).query)["state"][0]
     assert state != "session-private-123"
-    assert google_docs_tool._pending_oauth_states[state][0] == "session-private-123"
+    import ephemeral_state
+    assert ephemeral_state.get(f"google:docs-state:{state}") == "session-private-123"
 
     try:
         asyncio.run(google_docs_tool.google_docs_callback(code="fake-code", state="forged-state"))
@@ -1059,7 +1060,8 @@ def test_google_docs_oauth_uses_random_one_time_state(monkeypatch):
     else:
         raise AssertionError("Forged OAuth state must be rejected")
     finally:
-        google_docs_tool._pending_oauth_states.pop(state, None)
+        import ephemeral_state
+        ephemeral_state.consume(f"google:docs-state:{state}")
 
 
 def test_google_login_oauth_rejects_forged_state(monkeypatch):
@@ -1071,7 +1073,8 @@ def test_google_login_oauth_rejects_forged_state(monkeypatch):
     response = auth.google_login()
     state = parse_qs(urlparse(response.headers["location"]).query)["state"][0]
     assert state
-    assert state in auth._pending_google_oauth_states
+    import ephemeral_state
+    assert ephemeral_state.get(f"google:login-state:{state}") == "1"
 
     try:
         asyncio.run(auth.google_callback(code="fake-code", state="forged-state"))
@@ -1080,7 +1083,8 @@ def test_google_login_oauth_rejects_forged_state(monkeypatch):
     else:
         raise AssertionError("Forged OAuth state must be rejected")
     finally:
-        auth._pending_google_oauth_states.pop(state, None)
+        import ephemeral_state
+        ephemeral_state.consume(f"google:login-state:{state}")
 
 
 def test_httponly_cookie_auth_and_csrf(monkeypatch):
@@ -1308,3 +1312,52 @@ def test_forgot_password_email_failure_removes_persisted_token(monkeypatch):
             auth.PasswordResetToken.user_id == user.id
         ).count() == 0
 
+
+
+
+def test_ephemeral_state_is_one_time_and_expires(monkeypatch):
+    import ephemeral_state
+
+    monkeypatch.setattr(ephemeral_state, "REDIS_URL", "")
+    monkeypatch.setattr(ephemeral_state, "_memory", {})
+    ephemeral_state.put("test:one-time", "secret-value", 30)
+    assert ephemeral_state.get("test:one-time") == "secret-value"
+    assert ephemeral_state.consume("test:one-time") == "secret-value"
+    assert ephemeral_state.consume("test:one-time") is None
+
+    ephemeral_state.put("test:expired", "old-value", 1)
+    monkeypatch.setattr(ephemeral_state.time, "monotonic", lambda: 10**9)
+    assert ephemeral_state.consume("test:expired") is None
+
+
+def test_ephemeral_state_uses_atomic_redis_consume_and_fails_closed(monkeypatch):
+    import pytest
+    import ephemeral_state
+
+    class FakeRedis:
+        def __init__(self):
+            self.values = {}
+            self.eval_calls = []
+        def set(self, key, value, ex):
+            self.values[key] = value
+        def get(self, key):
+            return self.values.get(key)
+        def eval(self, script, key_count, key):
+            self.eval_calls.append((script, key_count, key))
+            return self.values.pop(key, None)
+
+    fake = FakeRedis()
+    monkeypatch.setattr(ephemeral_state, "REDIS_URL", "redis://fake")
+    monkeypatch.setattr(ephemeral_state, "_redis_client", fake)
+    ephemeral_state.put("test:redis", "value", 60)
+    assert ephemeral_state.consume("test:redis") == "value"
+    assert ephemeral_state.consume("test:redis") is None
+    assert "GET" in fake.eval_calls[0][0] and "DEL" in fake.eval_calls[0][0]
+
+    class BrokenRedis:
+        def set(self, *args, **kwargs):
+            raise OSError("connection refused")
+
+    monkeypatch.setattr(ephemeral_state, "_redis_client", BrokenRedis())
+    with pytest.raises(ephemeral_state.StateStoreUnavailable):
+        ephemeral_state.put("test:fail-closed", "value", 60)

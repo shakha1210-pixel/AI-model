@@ -14,9 +14,10 @@ DIQQAT: shu OAuth client'ning Cloud Console > Clients > Authorized redirect
 URIs ro'yxatiga quyidagi GOOGLE_DOCS_REDIRECT_URI qiymatini QO'SHISH kerak —
 mavjud login redirect URI'ni o'chirmang, ikkalasi ham kerak bo'ladi.
 
-Tokenlar xotirada (RAM) saqlanadi — server qayta ishga tushsa, foydalanuvchi
-qayta ulanishi kerak bo'ladi. Ko'p nusxali (replika) deploy uchun Redis
-kabi umumiy xotiraga o'tkazish tavsiya etiladi.
+Google OAuth state Redis sozlangan bo'lsa server nusxalari orasida umumiy
+saqlanadi. Google API tokenlari esa hozircha jarayon xotirasida qoladi —
+server qayta ishga tushsa yoki boshqa replika so'rovni olsa, qayta ulanish
+kerak bo'lishi mumkin.
 """
 
 import datetime
@@ -26,6 +27,8 @@ from urllib.parse import urlencode
 
 import httpx
 from fastapi import APIRouter, HTTPException
+from ephemeral_state import StateStoreUnavailable
+import ephemeral_state
 from fastapi.responses import RedirectResponse
 
 # auth.py dagi bilan bir xil OAuth client (aylanma import'dan qochish uchun
@@ -81,7 +84,6 @@ GOOGLE_DOCS_TOOLS = [
 # session_id -> {"access_token", "expires_at", "refresh_token"(ixtiyoriy)}
 _session_tokens: dict[str, dict] = {}
 _OAUTH_STATE_TTL_SECONDS = 600
-_pending_oauth_states: dict[str, tuple[str, datetime.datetime]] = {}
 
 
 def is_connected(session_id: str) -> bool:
@@ -92,12 +94,11 @@ def is_connected(session_id: str) -> bool:
 def google_docs_connect(session_id: str) -> RedirectResponse:
     if not GOOGLE_CLIENT_ID:
         raise HTTPException(status_code=500, detail="GOOGLE_CLIENT_ID sozlanmagan. .env faylini to'ldiring.")
-    now = datetime.datetime.utcnow()
-    for old_state, (_, expires_at) in list(_pending_oauth_states.items()):
-        if now > expires_at:
-            _pending_oauth_states.pop(old_state, None)
     state = secrets.token_urlsafe(32)
-    _pending_oauth_states[state] = (session_id, now + datetime.timedelta(seconds=_OAUTH_STATE_TTL_SECONDS))
+    try:
+        ephemeral_state.put(f"google:docs-state:{state}", session_id, _OAUTH_STATE_TTL_SECONDS)
+    except StateStoreUnavailable as exc:
+        raise HTTPException(status_code=503, detail="Google Docs ulash xizmati vaqtincha mavjud emas.") from exc
     params = {
         "client_id": GOOGLE_CLIENT_ID,
         "redirect_uri": GOOGLE_DOCS_REDIRECT_URI,
@@ -121,12 +122,12 @@ async def google_docs_callback(code: str | None = None, state: str | None = None
     if error or not code or not state:
         raise HTTPException(status_code=400, detail="Google Docs ulash bekor qilindi yoki noto'g'ri so'rov.")
 
-    pending = _pending_oauth_states.pop(state, None)
-    if not pending:
+    try:
+        session_id = ephemeral_state.consume(f"google:docs-state:{state}")
+    except StateStoreUnavailable as exc:
+        raise HTTPException(status_code=503, detail="Google Docs ulash xizmati vaqtincha mavjud emas.") from exc
+    if session_id is None:
         raise HTTPException(status_code=400, detail="OAuth state yaroqsiz yoki muddati o'tgan.")
-    session_id, state_expires = pending
-    if datetime.datetime.utcnow() > state_expires:
-        raise HTTPException(status_code=400, detail="OAuth state muddati o'tgan.")
 
     async with httpx.AsyncClient(timeout=20) as client:
         token_response = await client.post(
