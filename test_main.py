@@ -1166,3 +1166,22 @@ def test_user_cannot_revoke_another_users_session():
     assert attempt.status_code == 404
     assert client.get("/auth/me", headers=owner_headers).status_code == 200
 
+def test_user_can_revoke_one_of_their_other_sessions():
+    import uuid
+
+    email = f"revoke-one-{uuid.uuid4().hex[:10]}@misol.uz"
+    current_headers = _register_test_account(email)
+    second_login = client.post(
+        "/auth/login", data={"username": email, "password": "pytest-parol-1234"}
+    )
+    assert second_login.status_code == 200
+    second_headers = {"Authorization": f"Bearer {second_login.json()['access_token']}"}
+
+    sessions = client.get("/auth/sessions", headers=current_headers).json()["sessions"]
+    other = next(item for item in sessions if not item["current"])
+    revoked = client.delete(f"/auth/sessions/{other['id']}", headers=current_headers)
+    assert revoked.status_code == 200
+    assert client.get("/auth/me", headers=second_headers).status_code == 401
+    assert client.get("/auth/me", headers=current_headers).status_code == 200
+
+
