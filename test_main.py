@@ -1184,4 +1184,33 @@ def test_user_can_revoke_one_of_their_other_sessions():
     assert client.get("/auth/me", headers=second_headers).status_code == 401
     assert client.get("/auth/me", headers=current_headers).status_code == 200
 
+def test_cors_origin_validation_fails_closed_for_authenticated_apps():
+    import pytest
 
+    assert main.parse_allowed_origins(
+        "https://app.apeiron.uz, https://admin.apeiron.uz/", auth_enabled=True
+    ) == [
+        "https://app.apeiron.uz",
+        "https://admin.apeiron.uz",
+    ]
+    assert main.parse_allowed_origins("*", auth_enabled=False) == ["*"]
+    with pytest.raises(RuntimeError):
+        main.parse_allowed_origins("*", auth_enabled=True)
+    with pytest.raises(RuntimeError):
+        main.parse_allowed_origins("https://app.apeiron.uz/dashboard", auth_enabled=True)
+    with pytest.raises(RuntimeError):
+        main.parse_allowed_origins("", auth_enabled=False)
+
+def test_cors_preflight_rejects_unconfigured_origin():
+    headers = {
+        "Origin": "http://localhost:8000",
+        "Access-Control-Request-Method": "POST",
+        "Access-Control-Request-Headers": "authorization,content-type,x-csrf-token",
+    }
+    allowed = client.options("/auth/me", headers=headers)
+    assert allowed.status_code == 200
+    assert allowed.headers["access-control-allow-origin"] == "http://localhost:8000"
+
+    headers["Origin"] = "https://attacker.invalid"
+    denied = client.options("/auth/me", headers=headers)
+    assert denied.status_code == 400

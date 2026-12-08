@@ -17,6 +17,7 @@ import json
 import logging
 import os
 from typing import AsyncIterator, Literal
+from urllib.parse import urlsplit
 
 import httpx
 from dotenv import load_dotenv
@@ -672,17 +673,46 @@ app.include_router(contact_router, tags=["contact"])
 # ALLOWED_ORIGINS=https://mening-domenim.uz,https://www.mening-domenim.uz
 # .env da sozlanmasa, standart "*" (faqat local development uchun mos —
 # productionda albatta o'z domeningizni ko'rsating).
-_allowed_origins_env = os.getenv("ALLOWED_ORIGINS", "*")
-ALLOWED_ORIGINS = (
-    ["*"] if _allowed_origins_env.strip() == "*"
-    else [o.strip() for o in _allowed_origins_env.split(",") if o.strip()]
+def parse_allowed_origins(value: str, auth_enabled: bool = False) -> list[str]:
+    """Validate CORS origins; authenticated deployments must never use '*'."""
+    entries = [item.strip() for item in value.split(",") if item.strip()]
+    if not entries:
+        raise RuntimeError("ALLOWED_ORIGINS bo'sh bo'lishi mumkin emas.")
+    if "*" in entries:
+        if entries != ["*"] or auth_enabled:
+            raise RuntimeError("ENABLE_AUTH=true bo'lsa ALLOWED_ORIGINS aniq domenlar bilan cheklanishi shart.")
+        return ["*"]
+    normalized = []
+    for origin in entries:
+        try:
+            parsed = urlsplit(origin)
+            _ = parsed.port
+        except ValueError as exc:
+            raise RuntimeError(f"CORS origin noto'g'ri: {origin}") from exc
+        if (
+            parsed.scheme not in {"http", "https"}
+            or not parsed.hostname
+            or parsed.username is not None
+            or parsed.password is not None
+            or parsed.path not in {"", "/"}
+            or parsed.query
+            or parsed.fragment
+            or "?" in origin
+            or "#" in origin
+            or any(char.isspace() for char in origin)
+        ):
+            raise RuntimeError(f"CORS origin faqat scheme va hostdan iborat bo'lishi kerak: {origin}")
+        clean = origin.rstrip("/")
+        if clean not in normalized:
+            normalized.append(clean)
+    return normalized
+
+
+_allowed_origins_env = os.getenv(
+    "ALLOWED_ORIGINS",
+    "http://127.0.0.1:8000,http://localhost:8000",
 )
-if ALLOWED_ORIGINS == ["*"]:
-    logger.warning(
-        "ALLOWED_ORIGINS='*' — barcha domenlardan so'rov qabul qilinmoqda. "
-        "Productionga chiqishdan oldin .env faylida ALLOWED_ORIGINS ni "
-        "o'z domeningiz bilan cheklang."
-    )
+ALLOWED_ORIGINS = parse_allowed_origins(_allowed_origins_env, auth_enabled=ENABLE_AUTH)
 
 # GZip: statik fayllar (CSS/JS/HTML) va API javoblarini siqib yuboradi
 # (odatda ~8x kichrayadi). minimum_size — shundan kichik javoblarni
@@ -692,8 +722,8 @@ app.add_middleware(GZipMiddleware, minimum_size=1000)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=ALLOWED_ORIGINS,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"],
+    allow_headers=["Authorization", "Content-Type", "X-CSRF-Token"],
 )
 
 # Private API and OAuth responses may contain account data, provider metadata,
