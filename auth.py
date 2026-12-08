@@ -175,10 +175,10 @@ def _set_auth_cookies(response: Response, token: str) -> None:
     common = {"secure": AUTH_COOKIE_SECURE, "samesite": "lax", "path": "/", "max_age": ACCESS_TOKEN_EXPIRE_MINUTES * 60}
     response.set_cookie(AUTH_COOKIE_NAME, token, httponly=True, **common)
     response.set_cookie(CSRF_COOKIE_NAME, csrf, httponly=False, **common)
-    response.set_cookie("apeiron_session", "1", httponly=False, **common)
+    response.set_cookie("apeiron_session_hint", "1", httponly=False, **common)
 
 def _clear_auth_cookies(response: Response) -> None:
-    for name in (AUTH_COOKIE_NAME, CSRF_COOKIE_NAME, "apeiron_session"):
+    for name in (AUTH_COOKIE_NAME, CSRF_COOKIE_NAME, "apeiron_session_hint"):
         response.delete_cookie(name, path="/", secure=AUTH_COOKIE_SECURE, samesite="lax")
 
 def _validate_cookie_csrf(request: Request, cookie_auth: bool) -> None:
