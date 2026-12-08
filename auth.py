@@ -465,6 +465,14 @@ def accept_terms(current_user: User = Depends(get_current_user)) -> dict:
 # Google orqali kirish
 # ---------------------------------------------------------------------------
 
+def _verified_google_email(info: dict) -> str:
+    """Google identifikatsiyasidagi email faqat Google verified=true bo'lsa qabul qilinadi."""
+    email = str(info.get("email", "")).strip().lower()
+    if info.get("email_verified") is not True or not email:
+        raise HTTPException(status_code=403, detail="Google email manzili tasdiqlanmagan.")
+    return email
+
+
 @router.get("/google/login")
 def google_login() -> RedirectResponse:
     """Foydalanuvchini Google'ning o'z login sahifasiga yo'naltiradi."""
@@ -549,10 +557,7 @@ async def google_callback(
             )
         info = userinfo_response.json()
 
-    # Google OAuth ham faqat Google tomonidan tasdiqlangan email bilan hisob bog'laydi.
-    email = str(info.get("email", "")).strip().lower()
-    if info.get("email_verified") is not True or not email:
-        raise HTTPException(status_code=403, detail="Google email manzili tasdiqlanmagan.")
+    email = _verified_google_email(info)
     google_id = info["sub"]
     ism = info.get("name", email.split("@")[0])
 
