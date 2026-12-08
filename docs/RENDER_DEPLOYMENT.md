@@ -103,6 +103,16 @@ Use a Google **App Password**, not the normal Gmail password. Also configure any
 
 If Google login or Google Docs integration is enabled, configure the relevant client ID and secret in Render Environment. In Google Cloud Console, register the exact HTTPS callback URL(s) used by the deployed service. Do not reuse localhost callback URLs in production.
 
+If Google login is used, update these values to the deployed origin:
+
+~~~env
+GOOGLE_REDIRECT_URI=https://your-service-name.onrender.com/auth/google/callback
+FRONTEND_LOGIN_SUCCESS_URL=https://your-service-name.onrender.com/login.html
+FRONTEND_RESET_PASSWORD_URL=https://your-service-name.onrender.com/reset-password.html
+~~~
+
+For Google Docs, if enabled, also set GOOGLE_DOCS_REDIRECT_URI to the exact deployed callback URL and FRONTEND_DOCS_SUCCESS_URL to the deployed settings page. Register every callback URL exactly in Google Cloud Console.
+
 ## 7. Keep dangerous tools disabled
 
 Keep the following values:
