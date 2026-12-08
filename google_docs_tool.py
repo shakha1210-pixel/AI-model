@@ -21,6 +21,7 @@ kabi umumiy xotiraga o'tkazish tavsiya etiladi.
 
 import datetime
 import os
+import secrets
 from urllib.parse import urlencode
 
 import httpx
@@ -79,6 +80,8 @@ GOOGLE_DOCS_TOOLS = [
 
 # session_id -> {"access_token", "expires_at", "refresh_token"(ixtiyoriy)}
 _session_tokens: dict[str, dict] = {}
+_OAUTH_STATE_TTL_SECONDS = 600
+_pending_oauth_states: dict[str, tuple[str, datetime.datetime]] = {}
 
 
 def is_connected(session_id: str) -> bool:
@@ -89,6 +92,12 @@ def is_connected(session_id: str) -> bool:
 def google_docs_connect(session_id: str) -> RedirectResponse:
     if not GOOGLE_CLIENT_ID:
         raise HTTPException(status_code=500, detail="GOOGLE_CLIENT_ID sozlanmagan. .env faylini to'ldiring.")
+    now = datetime.datetime.utcnow()
+    for old_state, (_, expires_at) in list(_pending_oauth_states.items()):
+        if now > expires_at:
+            _pending_oauth_states.pop(old_state, None)
+    state = secrets.token_urlsafe(32)
+    _pending_oauth_states[state] = (session_id, now + datetime.timedelta(seconds=_OAUTH_STATE_TTL_SECONDS))
     params = {
         "client_id": GOOGLE_CLIENT_ID,
         "redirect_uri": GOOGLE_DOCS_REDIRECT_URI,
@@ -96,7 +105,7 @@ def google_docs_connect(session_id: str) -> RedirectResponse:
         "scope": DOCS_SCOPE,
         "access_type": "offline",
         "prompt": "consent",
-        "state": session_id,
+        "state": state,
     }
     return RedirectResponse(f"{GOOGLE_AUTH_URL}?{urlencode(params)}")
 
@@ -108,9 +117,16 @@ def google_docs_status(session_id: str) -> dict:
 
 @router.get("/google-docs/callback")
 async def google_docs_callback(code: str | None = None, state: str | None = None, error: str | None = None):
-    """Google foydalanuvchini shu manzilga qaytaradi (?code=...&state=session_id)."""
+    """Google foydalanuvchini shu manzilga qaytaradi (?code=...&state=random_state)."""
     if error or not code or not state:
-        raise HTTPException(status_code=400, detail=f"Google Docs ulash bekor qilindi: {error}")
+        raise HTTPException(status_code=400, detail="Google Docs ulash bekor qilindi yoki noto'g'ri so'rov.")
+
+    pending = _pending_oauth_states.pop(state, None)
+    if not pending:
+        raise HTTPException(status_code=400, detail="OAuth state yaroqsiz yoki muddati o'tgan.")
+    session_id, state_expires = pending
+    if datetime.datetime.utcnow() > state_expires:
+        raise HTTPException(status_code=400, detail="OAuth state muddati o'tgan.")
 
     async with httpx.AsyncClient(timeout=20) as client:
         token_response = await client.post(
@@ -133,9 +149,9 @@ async def google_docs_callback(code: str | None = None, state: str | None = None
     # qaytaradi — keyingi qayta ulanishlarda avvalgisini saqlab qolamiz.
     if data.get("refresh_token"):
         entry["refresh_token"] = data["refresh_token"]
-    elif state in _session_tokens and "refresh_token" in _session_tokens[state]:
-        entry["refresh_token"] = _session_tokens[state]["refresh_token"]
-    _session_tokens[state] = entry
+    elif session_id in _session_tokens and "refresh_token" in _session_tokens[session_id]:
+        entry["refresh_token"] = _session_tokens[session_id]["refresh_token"]
+    _session_tokens[session_id] = entry
 
     return RedirectResponse(f"{FRONTEND_DOCS_SUCCESS_URL}?google_docs=connected")
 

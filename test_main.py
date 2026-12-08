@@ -936,3 +936,50 @@ def test_project_tool_write_then_read_round_trip():
     assert any(f["filename"] == "natija.txt" for f in list_result["files"])
 
     client.delete(f"/projects/{project['id']}", headers=AUTH_HEADERS)  # tozalash
+
+
+# ---------------------------------------------------------------------------
+# GOOGLE OAUTH STATE REGRESSION TESTS
+# ---------------------------------------------------------------------------
+
+def test_google_docs_oauth_uses_random_one_time_state(monkeypatch):
+    import asyncio
+    from urllib.parse import parse_qs, urlparse
+    from fastapi import HTTPException
+    import google_docs_tool
+
+    monkeypatch.setattr(google_docs_tool, "GOOGLE_CLIENT_ID", "test-client")
+    response = google_docs_tool.google_docs_connect("session-private-123")
+    state = parse_qs(urlparse(response.headers["location"]).query)["state"][0]
+    assert state != "session-private-123"
+    assert google_docs_tool._pending_oauth_states[state][0] == "session-private-123"
+
+    try:
+        asyncio.run(google_docs_tool.google_docs_callback(code="fake-code", state="forged-state"))
+    except HTTPException as exc:
+        assert exc.status_code == 400
+    else:
+        raise AssertionError("Forged OAuth state must be rejected")
+    finally:
+        google_docs_tool._pending_oauth_states.pop(state, None)
+
+
+def test_google_login_oauth_rejects_forged_state(monkeypatch):
+    import asyncio
+    from urllib.parse import parse_qs, urlparse
+    from fastapi import HTTPException
+
+    monkeypatch.setattr(auth, "GOOGLE_CLIENT_ID", "test-client")
+    response = auth.google_login()
+    state = parse_qs(urlparse(response.headers["location"]).query)["state"][0]
+    assert state
+    assert state in auth._pending_google_oauth_states
+
+    try:
+        asyncio.run(auth.google_callback(code="fake-code", state="forged-state"))
+    except HTTPException as exc:
+        assert exc.status_code == 400
+    else:
+        raise AssertionError("Forged OAuth state must be rejected")
+    finally:
+        auth._pending_google_oauth_states.pop(state, None)

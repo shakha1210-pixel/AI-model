@@ -9,6 +9,7 @@ ham yoqilgan bo'lishi kerak.
 import datetime
 import logging
 import os
+import secrets
 from urllib.parse import urlencode
 
 import httpx
@@ -99,6 +100,8 @@ router = APIRouter()
 # ---------------------------------------------------------------------------
 _EXCHANGE_CODE_TTL_SECONDS = 60
 _pending_exchange_codes: dict[str, tuple[str, datetime.datetime]] = {}
+_GOOGLE_OAUTH_STATE_TTL_SECONDS = 600
+_pending_google_oauth_states: dict[str, datetime.datetime] = {}
 
 
 def _create_exchange_code(access_token: str) -> str:
@@ -376,6 +379,12 @@ def google_login() -> RedirectResponse:
             status_code=500,
             detail="GOOGLE_CLIENT_ID sozlanmagan. .env faylini to'ldiring.",
         )
+    now = datetime.datetime.utcnow()
+    for old_state, expires_at in list(_pending_google_oauth_states.items()):
+        if now > expires_at:
+            _pending_google_oauth_states.pop(old_state, None)
+    state = secrets.token_urlsafe(32)
+    _pending_google_oauth_states[state] = now + datetime.timedelta(seconds=_GOOGLE_OAUTH_STATE_TTL_SECONDS)
     params = {
         "client_id": GOOGLE_CLIENT_ID,
         "redirect_uri": GOOGLE_REDIRECT_URI,
@@ -383,15 +392,24 @@ def google_login() -> RedirectResponse:
         "scope": "openid email profile",
         "access_type": "online",
         "prompt": "select_account",
+        "state": state,
     }
     return RedirectResponse(f"{GOOGLE_AUTH_URL}?{urlencode(params)}")
 
 
 @router.get("/google/callback")
-async def google_callback(code: str | None = None, error: str | None = None):
-    """Google foydalanuvchini shu manzilga qaytaradi (?code=... bilan)."""
-    if error or not code:
-        raise HTTPException(status_code=400, detail=f"Google kirish bekor qilindi: {error}")
+async def google_callback(
+    code: str | None = None, state: str | None = None, error: str | None = None
+):
+    """Google callback; state bir martalik CSRF himoyasi uchun tekshiriladi."""
+    if error or not code or not state:
+        raise HTTPException(status_code=400, detail="Google kirish bekor qilindi yoki noto'g'ri so'rov.")
+
+    state_expires = _pending_google_oauth_states.pop(state, None)
+    if not state_expires:
+        raise HTTPException(status_code=400, detail="OAuth state yaroqsiz yoki muddati o'tgan.")
+    if datetime.datetime.utcnow() > state_expires:
+        raise HTTPException(status_code=400, detail="OAuth state muddati o'tgan.")
 
     init_db()
 

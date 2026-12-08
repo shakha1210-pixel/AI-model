@@ -199,7 +199,10 @@
     if (!loadButton && !testButton && !deleteButton) return;
 
     const button = loadButton || testButton || deleteButton;
-    const connectionId = button.dataset.testConnection || button.dataset.deleteConnection;
+    const connectionId =
+      button.dataset.loadModels ||
+      button.dataset.testConnection ||
+      button.dataset.deleteConnection;
     const card = button.closest(".provider-connection-card");
     const status = card.querySelector(".provider-connection-card__status");
 
