@@ -1065,3 +1065,42 @@ def test_google_login_oauth_rejects_forged_state(monkeypatch):
         raise AssertionError("Forged OAuth state must be rejected")
     finally:
         auth._pending_google_oauth_states.pop(state, None)
+
+
+def test_httponly_cookie_auth_and_csrf(monkeypatch):
+    import uuid
+    from fastapi.testclient import TestClient
+
+    email = f"cookie-{uuid.uuid4().hex[:10]}@misol.uz"
+    password = "cookie-test-password"
+    _register_test_account(email, password=password)
+    monkeypatch.setattr(auth, "AUTH_COOKIE_MODE", True)
+    monkeypatch.setattr(auth, "AUTH_COOKIE_SECURE", False)
+    cookie_client = TestClient(app)
+
+    login_response = cookie_client.post(
+        "/auth/login", data={"username": email, "password": password}
+    )
+    assert login_response.status_code == 200
+    assert login_response.json()["access_token"] == ""
+    session_cookie = login_response.cookies.get(auth.AUTH_COOKIE_NAME)
+    csrf_cookie = login_response.cookies.get(auth.CSRF_COOKIE_NAME)
+    assert session_cookie and csrf_cookie
+    assert "httponly" in login_response.headers.get("set-cookie", "").lower()
+
+    me_response = cookie_client.get("/auth/me")
+    assert me_response.status_code == 200
+    assert me_response.json()["email"] == email
+
+    denied = cookie_client.patch("/auth/me", json={"ism": "CSRF test"})
+    assert denied.status_code == 403
+    accepted = cookie_client.patch(
+        "/auth/me", json={"ism": "Cookie user"}, headers={"X-CSRF-Token": csrf_cookie}
+    )
+    assert accepted.status_code == 200
+
+    logout_response = cookie_client.post(
+        "/auth/logout", headers={"X-CSRF-Token": csrf_cookie}
+    )
+    assert logout_response.status_code == 200
+    assert cookie_client.get("/auth/me").status_code == 401
