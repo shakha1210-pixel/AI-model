@@ -1050,7 +1050,8 @@ def test_google_docs_oauth_uses_random_one_time_state(monkeypatch):
     response = google_docs_tool.google_docs_connect("session-private-123")
     state = parse_qs(urlparse(response.headers["location"]).query)["state"][0]
     assert state != "session-private-123"
-    assert google_docs_tool._pending_oauth_states[state][0] == "session-private-123"
+    import ephemeral_state
+    assert ephemeral_state.get(f"google:docs-state:{state}") == "session-private-123"
 
     try:
         asyncio.run(google_docs_tool.google_docs_callback(code="fake-code", state="forged-state"))
@@ -1059,7 +1060,8 @@ def test_google_docs_oauth_uses_random_one_time_state(monkeypatch):
     else:
         raise AssertionError("Forged OAuth state must be rejected")
     finally:
-        google_docs_tool._pending_oauth_states.pop(state, None)
+        import ephemeral_state
+        ephemeral_state.consume(f"google:docs-state:{state}")
 
 
 def test_google_login_oauth_rejects_forged_state(monkeypatch):
@@ -1071,7 +1073,8 @@ def test_google_login_oauth_rejects_forged_state(monkeypatch):
     response = auth.google_login()
     state = parse_qs(urlparse(response.headers["location"]).query)["state"][0]
     assert state
-    assert state in auth._pending_google_oauth_states
+    import ephemeral_state
+    assert ephemeral_state.get(f"google:login-state:{state}") == "1"
 
     try:
         asyncio.run(auth.google_callback(code="fake-code", state="forged-state"))
@@ -1080,7 +1083,8 @@ def test_google_login_oauth_rejects_forged_state(monkeypatch):
     else:
         raise AssertionError("Forged OAuth state must be rejected")
     finally:
-        auth._pending_google_oauth_states.pop(state, None)
+        import ephemeral_state
+        ephemeral_state.consume(f"google:login-state:{state}")
 
 
 def test_httponly_cookie_auth_and_csrf(monkeypatch):
