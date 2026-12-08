@@ -96,7 +96,7 @@ Provider credentials entered by end users through Provider Manager are encrypted
 
 ## 5. Email verification and password reset
 
-The email/password registration flow on the email-verification branch requires SMTP. It fails closed when SMTP is not configured; it must not silently create an unverified account.
+The email/password registration flow on the email-verification branch requires SMTP. It fails closed when SMTP is not configured; it must not silently create an unverified account. Password-reset tokens are stored in the database only as HMAC hashes, expire after one hour, are single-use, and are invalidated after a successful reset. The email link carries the raw token in its URL fragment (not its query string); the reset page removes the fragment from browser history after reading it.
 
 When ready, set Gmail SMTP in Render Environment:
 
