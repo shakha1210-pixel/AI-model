@@ -20,7 +20,7 @@
     return headers;
   }
   function hasSessionHint() {
-    return Boolean(cookieValue("apeiron_session") || localStorage.getItem("access_token"));
+    return Boolean(cookieValue("apeiron_session_hint") || localStorage.getItem("access_token"));
   }
   function goToLogin() {
     localStorage.removeItem("access_token");
@@ -36,6 +36,6 @@
     if (res.status === 401) { goToLogin(); return new Promise(() => {}); }
     return res;
   }
-  if (cookieValue("apeiron_session")) localStorage.removeItem("access_token");
+  if (cookieValue("apeiron_session_hint")) localStorage.removeItem("access_token");
   window.AuthFetch = { authHeaders, authFetch, goToLogin, hasSessionHint, cookieValue };
 })();
