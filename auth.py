@@ -195,10 +195,10 @@ def get_current_user(
     unauthorized = HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED, detail="Avtorizatsiyadan o'tilmagan"
     )
-    cookie_auth = False
-    if not token and AUTH_COOKIE_MODE:
+    cookie_auth = AUTH_COOKIE_MODE
+    if AUTH_COOKIE_MODE:
+        # Cookie rejimi yoqilgach, eski Bearer/localStorage tokenlari qabul qilinmaydi.
         token = request.cookies.get(AUTH_COOKIE_NAME)
-        cookie_auth = True
     if not token:
         raise unauthorized
     _validate_cookie_csrf(request, cookie_auth)
@@ -222,10 +222,10 @@ def get_current_user_optional(request: Request, token: str | None = Depends(oaut
     bo'lsa xato chiqarish o'rniga None qaytaradi. /chat kabi mehmon
     foydalanuvchilarga ham ochiq endpointlarda, lekin token bo'lsa uni
     tanib, sessiyani egasiga bog'lash uchun ishlatiladi."""
-    cookie_auth = False
-    if not token and AUTH_COOKIE_MODE:
+    cookie_auth = AUTH_COOKIE_MODE
+    if AUTH_COOKIE_MODE:
+        # Cookie rejimi yoqilgach, eski Bearer/localStorage tokenlari qabul qilinmaydi.
         token = request.cookies.get(AUTH_COOKIE_NAME)
-        cookie_auth = True
     if not token:
         return None
     _validate_cookie_csrf(request, cookie_auth)
@@ -658,6 +658,12 @@ def exchange_google_code(payload: ExchangeRequest, response: Response) -> TokenR
         raise HTTPException(status_code=400, detail="Kod muddati o'tgan")
     _set_auth_cookies(response, access_token)
     return TokenResponse(access_token="" if AUTH_COOKIE_MODE else access_token)
+
+
+@router.get("/session-config")
+def session_config() -> dict:
+    """Frontend uchun xavfsiz autentifikatsiya rejimini bildiradi; token qaytarmaydi."""
+    return {"cookie_auth_enabled": AUTH_COOKIE_MODE}
 
 
 @router.post("/logout")
