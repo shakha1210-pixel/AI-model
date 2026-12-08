@@ -40,12 +40,29 @@ class User(Base):
     # protokoli) — NULL bo'lsa, hali rozilik berilmagan (frontend consent
     # oynasini ko'rsatadi).
     terms_accepted_at = Column(DateTime, nullable=True)
+    # Eski akkauntlar migratsiyada grandfather qilinadi; yangi akkaunt faqat OTP dan so'ng yaratiladi.
+    email_verified = Column(Boolean, nullable=False, default=True, server_default=text("true"))
 
     sessions = relationship("ChatSession", back_populates="user")
     provider_connections = relationship(
         "ProviderConnection", back_populates="user", cascade="all, delete-orphan"
     )
     agents = relationship("Agent", back_populates="user", cascade="all, delete-orphan")
+
+
+class PendingEmailVerification(Base):
+    """Email OTP bilan tasdiqlanishi kutilayotgan ro'yxatdan o'tish."""
+
+    __tablename__ = "pending_email_verifications"
+
+    email = Column(String, primary_key=True)
+    ism = Column(String, nullable=False)
+    parol_hash = Column(String, nullable=False)
+    otp_hash = Column(String, nullable=False)
+    expires_at = Column(DateTime, nullable=False)
+    attempts = Column(Integer, nullable=False, default=0)
+    terms_accepted_at = Column(DateTime, nullable=False)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False)
 
 
 class ChatSession(Base):
@@ -187,6 +204,10 @@ def _migrate_add_missing_columns() -> None:
         if "terms_accepted_at" not in columns:
             with engine.begin() as conn:
                 conn.execute(text("ALTER TABLE users ADD COLUMN terms_accepted_at DATETIME"))
+        if "email_verified" not in columns:
+            with engine.begin() as conn:
+                # Mavjud foydalanuvchilarni login'dan kutilmaganda chiqarib yubormaslik uchun grandfather qilamiz.
+                conn.execute(text("ALTER TABLE users ADD COLUMN email_verified BOOLEAN NOT NULL DEFAULT TRUE"))
 
 
 def get_or_create_session(

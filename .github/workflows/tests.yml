@@ -5,7 +5,7 @@ on:
   push:
     branches: [main, "feat/**"]
   pull_request:
-    branches: [main]
+    branches: [main, "security/p0-hardening", "feature/email-verification", "docs/render-deployment-guide"]
 
 permissions:
   contents: read
@@ -16,6 +16,11 @@ jobs:
     env:
       # Non-production key used only to import auth.py during tests.
       JWT_SECRET: ci-only-test-secret-not-for-production-000000000000000000000000
+      ENABLE_AUTH: "true"
+      ENABLE_DATABASE: "true"
+      ENABLE_PROJECTS: "true"
+      DATABASE_URL: sqlite:///./test_app.db
+      AUTH_RATE_LIMIT_MAX_REQUESTS: "200"
     strategy:
       fail-fast: false
       matrix:
@@ -31,7 +36,7 @@ jobs:
       - name: Install dependencies
         run: python -m pip install -r requirements.txt
       - name: Check Python syntax
-        run: python -m compileall -q auth.py google_docs_tool.py main.py
+        run: python -m compileall -q auth.py database.py google_docs_tool.py main.py test_main.py
       - name: Run tests
         run: python -m pytest -q
 
