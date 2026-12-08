@@ -6,12 +6,12 @@
     const item = document.cookie.split("; ").find((part) => part.startsWith(prefix));
     return item ? decodeURIComponent(item.slice(prefix.length)) : "";
   }
-  function authHeaders(extra) {
+  function authHeaders(extra, method) {
     const headers = { ...(extra || {}) };
     const token = localStorage.getItem("access_token");
     if (token) headers.Authorization = "Bearer " + token;
-    const method = (headers.method || "GET").toUpperCase();
-    if (!["GET", "HEAD", "OPTIONS"].includes(method)) {
+    const requestMethod = (method || headers.method || "GET").toUpperCase();
+    if (!["GET", "HEAD", "OPTIONS"].includes(requestMethod)) {
       const csrf = cookieValue("apeiron_csrf");
       if (csrf) headers["X-CSRF-Token"] = csrf;
     }
@@ -28,7 +28,7 @@
   }
   async function authFetch(path, options) {
     const opts = { ...(options || {}) };
-    opts.headers = authHeaders(opts.headers);
+    opts.headers = authHeaders(opts.headers, opts.method);
     opts.credentials = "same-origin";
     const res = await fetch(path, opts);
     if (res.status === 401) { goToLogin(); return new Promise(() => {}); }
