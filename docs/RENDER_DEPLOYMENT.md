@@ -38,6 +38,12 @@ Keep a single service instance when using this SQLite setup. Do not scale it hor
 
 For a managed PostgreSQL database, first add and verify a compatible PostgreSQL driver and connection-string handling in the application; the current requirements.txt does not include a PostgreSQL driver. Do not paste a PostgreSQL URL into Render and assume it is ready.
 
+## Shared rate limiting (recommended for production)
+
+The app supports a Redis-backed atomic sliding-window limiter. Add a Redis instance and set its private connection URL as `REDIS_URL` in Render Environment. The same Redis instance must be used by every web-service instance so login, registration, and chat limits are shared across workers.
+
+If `REDIS_URL` is configured but Redis becomes unavailable, protected requests fail closed with HTTP 503 rather than silently falling back to per-process counters. If `REDIS_URL` is empty, the app retains the in-memory development/single-instance fallback; its counters reset on restart and are not shared across replicas.
+
 ## 3. Required environment configuration
 
 Set these in **Render → Environment**. Do not commit them to GitHub. Enabling cookie mode invalidates existing browser Bearer sessions; users will need to sign in again.
