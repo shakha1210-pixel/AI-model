@@ -5,7 +5,7 @@ on:
   push:
     branches: [main, "feat/**"]
   pull_request:
-    branches: [main, "security/p0-hardening", "feature/email-verification"]
+    branches: [main, "security/p0-hardening", "feature/email-verification", "docs/render-deployment-guide"]
 
 permissions:
   contents: read
