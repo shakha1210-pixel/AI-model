@@ -40,7 +40,7 @@ For a managed PostgreSQL database, first add and verify a compatible PostgreSQL 
 
 ## 3. Required environment configuration
 
-Set these in **Render → Environment**. Do not commit them to GitHub.
+Set these in **Render → Environment**. Do not commit them to GitHub. Enabling cookie mode invalidates existing browser Bearer sessions; users will need to sign in again.
 
 ~~~env
 ENABLE_DATABASE=true
