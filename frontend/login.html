@@ -88,6 +88,7 @@
           })
           .then((data) => {
             if (data.access_token) localStorage.setItem("access_token", data.access_token);
+        else localStorage.removeItem("access_token");
             window.location.href = "index.html";
           })
           .catch(() => {
