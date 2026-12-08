@@ -696,6 +696,41 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+# Private API and OAuth responses may contain account data, provider metadata,
+# or one-time authentication material. Explicitly prevent browser and proxy
+# caches from retaining these responses, even when a client sends cache hints.
+_PRIVATE_RESPONSE_PREFIXES = ("/api/", "/auth/", "/google-docs/")
+_PRIVATE_RESPONSE_PATHS = {"/api", "/auth", "/google-docs"}
+
+
+@app.middleware("http")
+async def prevent_private_response_caching(request: Request, call_next):
+    response = await call_next(request)
+    path = request.url.path
+    if path in _PRIVATE_RESPONSE_PATHS or path.startswith(_PRIVATE_RESPONSE_PREFIXES):
+        response.headers["Cache-Control"] = "private, no-store, max-age=0"
+        response.headers["Pragma"] = "no-cache"
+        response.headers["Expires"] = "0"
+    return response
+
+# Private API and OAuth responses may contain account data, provider metadata,
+# or one-time authentication material. Explicitly prevent browser and proxy
+# caches from retaining these responses.
+_PRIVATE_RESPONSE_PREFIXES = ("/api/", "/auth/", "/google-docs/")
+_PRIVATE_RESPONSE_PATHS = {"/api", "/auth", "/google-docs"}
+
+
+@app.middleware("http")
+async def prevent_private_response_caching(request: Request, call_next):
+    response = await call_next(request)
+    path = request.url.path
+    if path in _PRIVATE_RESPONSE_PATHS or path.startswith(_PRIVATE_RESPONSE_PREFIXES):
+        response.headers["Cache-Control"] = "private, no-store, max-age=0"
+        response.headers["Pragma"] = "no-cache"
+        response.headers["Expires"] = "0"
+    return response
+
+
 if ENABLE_RATE_LIMIT:
     from rate_limiter import RateLimitExceeded, check_rate_limit, get_status
 
