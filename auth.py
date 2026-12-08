@@ -15,7 +15,7 @@ import secrets
 from urllib.parse import urlencode
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.responses import RedirectResponse
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 from jose import JWTError, jwt
@@ -30,6 +30,10 @@ _DEFAULT_JWT_SECRET = "CHANGE_ME_random_secret_key"
 JWT_SECRET = os.getenv("JWT_SECRET", _DEFAULT_JWT_SECRET)
 JWT_ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 24  # 1 kun
+AUTH_COOKIE_MODE = os.getenv("AUTH_COOKIE_MODE", "false").lower() == "true"
+AUTH_COOKIE_NAME = "apeiron_session"
+CSRF_COOKIE_NAME = "apeiron_csrf"
+AUTH_COOKIE_SECURE = os.getenv("AUTH_COOKIE_SECURE", "true").lower() == "true"
 
 # FAIL-SAFE: agar ENABLE_AUTH=true bo'lsa-yu, JWT_SECRET hali standart
 # (o'zgartirilmagan) qiymatda qolgan bo'lsa, server sukut bilan ishga
@@ -156,6 +160,34 @@ def create_access_token(user_id: str) -> str:
     payload = {"sub": user_id, "exp": expire}
     return jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALGORITHM)
 
+
+def _request_token(request: Request, bearer_token: str | None) -> tuple[str | None, bool]:
+    if bearer_token:
+        return bearer_token, False
+    if AUTH_COOKIE_MODE:
+        return request.cookies.get(AUTH_COOKIE_NAME), True
+    return None, False
+
+def _set_auth_cookies(response: Response, token: str) -> None:
+    if not AUTH_COOKIE_MODE:
+        return
+    csrf = secrets.token_urlsafe(32)
+    common = {"secure": AUTH_COOKIE_SECURE, "samesite": "lax", "path": "/", "max_age": ACCESS_TOKEN_EXPIRE_MINUTES * 60}
+    response.set_cookie(AUTH_COOKIE_NAME, token, httponly=True, **common)
+    response.set_cookie(CSRF_COOKIE_NAME, csrf, httponly=False, **common)
+    response.set_cookie("apeiron_session", "1", httponly=False, **common)
+
+def _clear_auth_cookies(response: Response) -> None:
+    for name in (AUTH_COOKIE_NAME, CSRF_COOKIE_NAME, "apeiron_session"):
+        response.delete_cookie(name, path="/", secure=AUTH_COOKIE_SECURE, samesite="lax")
+
+def _validate_cookie_csrf(request: Request, cookie_auth: bool) -> None:
+    if not AUTH_COOKIE_MODE or not cookie_auth or request.method in {"GET", "HEAD", "OPTIONS"}:
+        return
+    cookie = request.cookies.get(CSRF_COOKIE_NAME, "")
+    header = request.headers.get("X-CSRF-Token", "")
+    if not cookie or not header or not hmac.compare_digest(cookie, header):
+        raise HTTPException(status_code=403, detail="CSRF tekshiruvi muvaffaqiyatsiz.")
 
 def get_current_user(token: str = Depends(oauth2_scheme)) -> User:
     unauthorized = HTTPException(
