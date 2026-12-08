@@ -80,7 +80,7 @@ jobs:
                   if self.capture:
                       self.parts[-1] += data
 
-          for name in ("settings.html", "login.html", "register.html", "index.html"):
+          for name in ("settings.html", "login.html", "register.html", "index.html", "reset-password.html"):
               parser = InlineScripts()
               parser.feed(Path("frontend", name).read_text(encoding="utf-8"))
               for script in parser.parts:
