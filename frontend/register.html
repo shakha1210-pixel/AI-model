@@ -53,6 +53,13 @@
       </label>
 
       <button type="submit" class="btn btn--primary btn--block" data-i18n="auth.register.submit">Ro'yxatdan o'tish</button>
+      <div id="email-verification" hidden>
+        <label>
+          <span>Emailga yuborilgan 6 xonali kod</span>
+          <input type="text" id="verification-code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" placeholder="123456" />
+        </label>
+        <button type="button" id="verify-email-button" class="btn btn--primary btn--block">Emailni tasdiqlash</button>
+      </div>
       <p class="auth-switch">
         <span data-i18n="auth.register.switchText">Hisobingiz bormi?</span>
         <a href="login.html" data-i18n="auth.register.switchLink">Kiring</a>
@@ -64,29 +71,55 @@
   <script src="ascii-bg.js?v=11"></script>
   <script src="theme.js?v=11"></script>
   <script>
-    document.getElementById("register-form").addEventListener("submit", async (event) => {
+    const form = document.getElementById("register-form");
+    const errorEl = document.getElementById("auth-error");
+    const verifyPanel = document.getElementById("email-verification");
+    let pendingEmail = "";
+
+    form.addEventListener("submit", async (event) => {
       event.preventDefault();
-      const ism = document.getElementById("ism").value;
-      const email = document.getElementById("email").value;
+      errorEl.textContent = "";
+      const ism = document.getElementById("ism").value.trim();
+      const email = document.getElementById("email").value.trim();
       const password = document.getElementById("password").value;
       const acceptedTerms = document.getElementById("accepted-terms").checked;
-      const errorEl = document.getElementById("auth-error");
-      errorEl.textContent = "";
 
       try {
-        const response = await fetch("/auth/register", {
+        const response = await fetch("/auth/register/start", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ ism, email, password, accepted_terms: acceptedTerms }),
         });
-        if (!response.ok) {
-          const data = await response.json().catch(() => ({}));
-          throw new Error(data.detail || I18N.t("auth.error.registerFailed"));
-        }
-        const data = await response.json();
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(data.detail || I18N.t("auth.error.registerFailed"));
+        pendingEmail = email;
+        ["ism", "email", "password", "accepted-terms"].forEach((id) => {
+          const el = document.getElementById(id);
+          el.closest("label").hidden = true;
+        });
+        form.querySelector('button[type="submit"]').hidden = true;
+        verifyPanel.hidden = false;
+        document.getElementById("verification-code").focus();
+        errorEl.textContent = data.message || "Tasdiqlash kodi emailingizga yuborildi.";
+      } catch (error) {
+        errorEl.textContent = error.message;
+      }
+    });
+
+    document.getElementById("verify-email-button").addEventListener("click", async () => {
+      errorEl.textContent = "";
+      const code = document.getElementById("verification-code").value.trim();
+      try {
+        const response = await fetch("/auth/register/verify-email", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ email: pendingEmail, code }),
+        });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(data.detail || "Emailni tasdiqlash amalga oshmadi.");
         localStorage.setItem("access_token", data.access_token);
-        localStorage.setItem("user_name", ism);
-        localStorage.setItem("user_email", email);
+        localStorage.setItem("user_name", document.getElementById("ism").value.trim());
+        localStorage.setItem("user_email", pendingEmail);
         window.location.href = "index.html";
       } catch (error) {
         errorEl.textContent = error.message;
