@@ -22,6 +22,10 @@ from jose import JWTError, jwt
 from passlib.context import CryptContext
 from pydantic import BaseModel, EmailStr
 
+from database import AuthSession, PasswordResetToken, PendingEmailVerification, SessionLocal, User, init_db
+from rate_limiter import RateLimitBackendUnavailable, RateLimitExceeded, check_auth_rate_limit
+from ephemeral_state import StateStoreUnavailable
+import ephemeral_state
 
 
 # TODO: bu maxfiy kalitni albatta o'zgartiring va faqat .env faylida saqlang!
@@ -99,10 +103,14 @@ router = APIRouter()
 # headerda qolib ketishi mumkin. Shuning uchun URL orqali FAQAT qisqa
 # muddatli, bir martalik "almashish kodi" yuboriladi; frontend keyin uni
 # POST /auth/google/exchange orqali haqiqiy tokenga almashtiradi.
-# Eslatma: bu xotirada saqlanadi — bir nechta server nusxasi (replika)
-# ishlatilsa, Redis kabi umumiy xotiraga o'tkazish tavsiya etiladi.
+# Kodlar va OAuth state qisqa TTL bilan Redis'da umumiy saqlanadi; Redis
+# sozlanmagan lokal muhitda esa bir jarayonli xotira fallback'i ishlaydi.
 # ---------------------------------------------------------------------------
-
+_EXCHANGE_CODE_TTL_SECONDS = 60
+_GOOGLE_OAUTH_STATE_TTL_SECONDS = 600
+_EMAIL_OTP_TTL_SECONDS = 300
+_EMAIL_OTP_MAX_ATTEMPTS = 5
+_EMAIL_OTP_RESEND_COOLDOWN_SECONDS = 60
 
 
 def _create_exchange_code(access_token: str) -> str:
@@ -664,11 +672,13 @@ async def google_callback(
     if error or not code or not state:
         raise HTTPException(status_code=400, detail="Google kirish bekor qilindi yoki noto'g'ri so'rov.")
 
-    state_expires = _pending_google_oauth_states.pop(state, None)
-    if not state_expires:
+    try:
+        state_value = ephemeral_state.consume(f"google:login-state:{state}")
+    except StateStoreUnavailable as exc:
+        logger.error("Google OAuth state storage is unavailable.")
+        raise HTTPException(status_code=503, detail="Google kirish xizmati vaqtincha mavjud emas.") from exc
+    if state_value is None:
         raise HTTPException(status_code=400, detail="OAuth state yaroqsiz yoki muddati o'tgan.")
-    if datetime.datetime.utcnow() > state_expires:
-        raise HTTPException(status_code=400, detail="OAuth state muddati o'tgan.")
 
     init_db()
 
