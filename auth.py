@@ -22,7 +22,7 @@ from jose import JWTError, jwt
 from passlib.context import CryptContext
 from pydantic import BaseModel, EmailStr
 
-from database import PendingEmailVerification, SessionLocal, User, init_db
+from database import AuthSession, PendingEmailVerification, SessionLocal, User, init_db
 from rate_limiter import RateLimitExceeded, check_auth_rate_limit
 
 # TODO: bu maxfiy kalitni albatta o'zgartiring va faqat .env faylida saqlang!
@@ -156,9 +156,70 @@ def verify_password(password: str, password_hash: str) -> bool:
 
 
 def create_access_token(user_id: str) -> str:
-    expire = datetime.datetime.utcnow() + datetime.timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
-    payload = {"sub": user_id, "exp": expire}
-    return jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALGORITHM)
+    now = datetime.datetime.utcnow()
+    expire = now + datetime.timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
+    session_id = secrets.token_urlsafe(32)
+    payload = {"sub": user_id, "exp": expire, "jti": session_id}
+    token = jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALGORITHM)
+    with SessionLocal() as db:
+        db.add(
+            AuthSession(
+                id=session_id,
+                user_id=user_id,
+                created_at=now,
+                expires_at=expire,
+            )
+        )
+        db.commit()
+    return token
+
+
+def _decode_active_session(token: str, db):
+    try:
+        payload = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGORITHM])
+    except JWTError:
+        return None
+    user_id = payload.get("sub")
+    session_id = payload.get("jti")
+    if not user_id or not session_id:
+        return None
+    now = datetime.datetime.utcnow()
+    session = db.get(AuthSession, session_id)
+    if (
+        not session
+        or session.user_id != user_id
+        or session.revoked_at is not None
+        or session.expires_at <= now
+    ):
+        return None
+    user = db.get(User, user_id)
+    if not user or not user.email_verified:
+        return None
+    return user, session
+
+
+def _token_from_request(request: Request) -> str | None:
+    if AUTH_COOKIE_MODE:
+        return request.cookies.get(AUTH_COOKIE_NAME)
+    authorization = request.headers.get("Authorization", "")
+    if authorization.lower().startswith("bearer "):
+        return authorization[7:].strip() or None
+    return None
+
+
+def _revoke_user_sessions(db, user_id: str, except_session_id: str | None = None) -> int:
+    now = datetime.datetime.utcnow()
+    query = db.query(AuthSession).filter(
+        AuthSession.user_id == user_id,
+        AuthSession.revoked_at.is_(None),
+        AuthSession.expires_at > now,
+    )
+    if except_session_id:
+        query = query.filter(AuthSession.id != except_session_id)
+    sessions = query.all()
+    for session in sessions:
+        session.revoked_at = now
+    return len(sessions)
 
 
 def _request_token(request: Request, bearer_token: str | None) -> tuple[str | None, bool]:
