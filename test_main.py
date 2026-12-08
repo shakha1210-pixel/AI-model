@@ -403,7 +403,7 @@ def test_forgot_password_and_reset_flow(monkeypatch):
     monkeypatch.setattr(auth, "_send_email", fake_send_email)
 
     email = f"pytest-reset-{_uuid.uuid4()}@misol.uz"
-    _register_test_account(email, ism="Reset", password="eski-parol-1234")
+    old_session_headers = _register_test_account(email, ism="Reset", password="eski-parol-1234")
 
     forgot_res = client.post("/auth/forgot-password", json={"email": email})
     assert forgot_res.status_code == 200
@@ -417,6 +417,8 @@ def test_forgot_password_and_reset_flow(monkeypatch):
         "/auth/reset-password", json={"token": token, "new_password": "yangi-parol-5678"}
     )
     assert reset_res.status_code == 200
+    # Parol tiklangach, avvalgi qurilmalardagi sessiyalar ham bekor qilinadi.
+    assert client.get("/auth/me", headers=old_session_headers).status_code == 401
 
     # Token bir martalik — qayta ishlatilganda rad etilishi kerak
     reuse_res = client.post(
