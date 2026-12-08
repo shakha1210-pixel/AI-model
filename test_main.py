@@ -25,21 +25,33 @@ client = TestClient(app)
 # uchun bir marta ro'yxatdan o'tib, token olib qo'yamiz; ENABLE_AUTH=false
 # bo'lsa (masalan boshqa muhitda) token talab qilinmaydi, bo'sh headers
 # yetarli.
+def _register_test_account(email: str, ism: str = "Pytest", password: str = "pytest-parol-1234") -> dict:
+    import re
+
+    sent = {}
+    original_sender = auth._send_email
+    auth._send_email = lambda to, subject, body: sent.update({"to": to, "body": body})
+    try:
+        start = client.post(
+            "/auth/register/start",
+            json={"ism": ism, "email": email, "password": password, "accepted_terms": True},
+        )
+        assert start.status_code == 200, start.text
+        code_match = re.search(r"tasdiqlash kodi: (\\d{6})", sent["body"])
+        assert code_match, sent
+        verified = client.post(
+            "/auth/register/verify-email",
+            json={"email": email, "code": code_match.group(1)},
+        )
+        assert verified.status_code == 200, verified.text
+        return {"Authorization": f"Bearer {verified.json()['access_token']}"}
+    finally:
+        auth._send_email = original_sender
+
+
 def _register_test_user() -> dict:
     import uuid as _uuid
-
-    email = f"pytest-{_uuid.uuid4()}@misol.uz"
-    response = client.post(
-        "/auth/register",
-        json={
-            "ism": "Pytest",
-            "email": email,
-            "password": "pytest-parol-1234",
-            "accepted_terms": True,
-        },
-    )
-    return {"Authorization": f"Bearer {response.json()['access_token']}"}
-
+    return _register_test_account(f"pytest-{_uuid.uuid4()}@misol.uz")
 
 if main.ENABLE_AUTH:
     AUTH_HEADERS = _register_test_user()
@@ -317,11 +329,7 @@ def test_forgot_password_and_reset_flow(monkeypatch):
     monkeypatch.setattr(auth, "_send_email", fake_send_email)
 
     email = f"pytest-reset-{_uuid.uuid4()}@misol.uz"
-    register_res = client.post(
-        "/auth/register",
-        json={"ism": "Reset", "email": email, "password": "eski-parol-1234", "accepted_terms": True},
-    )
-    assert register_res.status_code == 200
+    _register_test_account(email, ism="Reset", password="eski-parol-1234")
 
     forgot_res = client.post("/auth/forgot-password", json={"email": email})
     assert forgot_res.status_code == 200
