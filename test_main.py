@@ -1088,6 +1088,13 @@ def test_httponly_cookie_auth_and_csrf(monkeypatch):
     assert session_cookie and csrf_cookie
     assert "httponly" in login_response.headers.get("set-cookie", "").lower()
 
+    # Cookie rejimi yoqilganda eski Bearer/localStorage JWT qabul qilinmasin.
+    bearer_only_client = TestClient(app)
+    bearer_only = bearer_only_client.get(
+        "/auth/me", headers={"Authorization": f"Bearer {session_cookie}"}
+    )
+    assert bearer_only.status_code == 401
+
     me_response = cookie_client.get("/auth/me")
     assert me_response.status_code == 200
     assert me_response.json()["email"] == email
