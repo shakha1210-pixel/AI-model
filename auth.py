@@ -105,6 +105,7 @@ _pending_exchange_codes: dict[str, tuple[str, datetime.datetime]] = {}
 _GOOGLE_OAUTH_STATE_TTL_SECONDS = 600
 _EMAIL_OTP_TTL_SECONDS = 300
 _EMAIL_OTP_MAX_ATTEMPTS = 5
+_EMAIL_OTP_RESEND_COOLDOWN_SECONDS = 60
 _pending_google_oauth_states: dict[str, datetime.datetime] = {}
 
 
@@ -215,8 +216,12 @@ def register_start(payload: RegisterRequest, request: Request) -> dict:
 
     if not payload.accepted_terms:
         raise HTTPException(status_code=400, detail="Ro'yxatdan o'tish uchun foydalanish shartlariga rozilik shart")
+    if not payload.ism.strip() or len(payload.ism.strip()) > 80:
+        raise HTTPException(status_code=400, detail="Ism 1–80 belgi oralig'ida bo'lishi kerak")
     if len(payload.password) < 6:
         raise HTTPException(status_code=400, detail="Parol kamida 6 belgidan iborat bo'lishi kerak")
+    if len(payload.password.encode("utf-8")) > 72:
+        raise HTTPException(status_code=400, detail="Parol 72 baytdan oshmasligi kerak")
     if not (SMTP_HOST and SMTP_USER and SMTP_PASSWORD):
         raise HTTPException(status_code=503, detail="Email tasdiqlash xizmati sozlanmagan. SMTP sozlamalarini administrator tekshirishi kerak.")
 
@@ -225,8 +230,15 @@ def register_start(payload: RegisterRequest, request: Request) -> dict:
     with SessionLocal() as db:
         if db.query(User).filter(User.email == email).first():
             raise HTTPException(status_code=409, detail="Bu email allaqachon ro'yxatdan o'tgan")
-        code = f"{secrets.randbelow(1_000_000):06d}"
         now = datetime.datetime.utcnow()
+        existing_pending = db.get(PendingEmailVerification, email)
+        if (
+            existing_pending
+            and now - existing_pending.created_at
+            < datetime.timedelta(seconds=_EMAIL_OTP_RESEND_COOLDOWN_SECONDS)
+        ):
+            raise HTTPException(status_code=429, detail="Yangi kod so'rashdan oldin 60 soniya kuting.")
+        code = f"{secrets.randbelow(1_000_000):06d}"
         pending = PendingEmailVerification(
             email=email,
             ism=payload.ism.strip()[:80],
