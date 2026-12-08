@@ -22,8 +22,7 @@ from jose import JWTError, jwt
 from passlib.context import CryptContext
 from pydantic import BaseModel, EmailStr
 
-from database import AuthSession, PasswordResetToken, PendingEmailVerification, SessionLocal, User, init_db
-from rate_limiter import RateLimitBackendUnavailable, RateLimitExceeded, check_auth_rate_limit
+
 
 # TODO: bu maxfiy kalitni albatta o'zgartiring va faqat .env faylida saqlang!
 _DEFAULT_JWT_SECRET = "CHANGE_ME_random_secret_key"
@@ -103,21 +102,18 @@ router = APIRouter()
 # Eslatma: bu xotirada saqlanadi — bir nechta server nusxasi (replika)
 # ishlatilsa, Redis kabi umumiy xotiraga o'tkazish tavsiya etiladi.
 # ---------------------------------------------------------------------------
-_EXCHANGE_CODE_TTL_SECONDS = 60
-_pending_exchange_codes: dict[str, tuple[str, datetime.datetime]] = {}
-_GOOGLE_OAUTH_STATE_TTL_SECONDS = 600
-_EMAIL_OTP_TTL_SECONDS = 300
-_EMAIL_OTP_MAX_ATTEMPTS = 5
-_EMAIL_OTP_RESEND_COOLDOWN_SECONDS = 60
-_pending_google_oauth_states: dict[str, datetime.datetime] = {}
+
 
 
 def _create_exchange_code(access_token: str) -> str:
     import secrets
 
     code = secrets.token_urlsafe(32)
-    expires = datetime.datetime.utcnow() + datetime.timedelta(seconds=_EXCHANGE_CODE_TTL_SECONDS)
-    _pending_exchange_codes[code] = (access_token, expires)
+    try:
+        ephemeral_state.put(f"google:exchange:{code}", access_token, _EXCHANGE_CODE_TTL_SECONDS)
+    except StateStoreUnavailable as exc:
+        logger.error("Google exchange-code storage is unavailable.")
+        raise HTTPException(status_code=503, detail="Google kirish xizmati vaqtincha mavjud emas.") from exc
     return code
 
 
@@ -642,12 +638,12 @@ def google_login() -> RedirectResponse:
             status_code=500,
             detail="GOOGLE_CLIENT_ID sozlanmagan. .env faylini to'ldiring.",
         )
-    now = datetime.datetime.utcnow()
-    for old_state, expires_at in list(_pending_google_oauth_states.items()):
-        if now > expires_at:
-            _pending_google_oauth_states.pop(old_state, None)
     state = secrets.token_urlsafe(32)
-    _pending_google_oauth_states[state] = now + datetime.timedelta(seconds=_GOOGLE_OAUTH_STATE_TTL_SECONDS)
+    try:
+        ephemeral_state.put(f"google:login-state:{state}", "1", _GOOGLE_OAUTH_STATE_TTL_SECONDS)
+    except StateStoreUnavailable as exc:
+        logger.error("Google OAuth state storage is unavailable.")
+        raise HTTPException(status_code=503, detail="Google kirish xizmati vaqtincha mavjud emas.") from exc
     params = {
         "client_id": GOOGLE_CLIENT_ID,
         "redirect_uri": GOOGLE_REDIRECT_URI,
@@ -751,12 +747,13 @@ async def google_callback(
 def exchange_google_code(payload: ExchangeRequest, response: Response) -> TokenResponse:
     """login.html shu endpointga bir martalik kodni yuborib, haqiqiy JWT
     tokenni oladi. Kod faqat bir marta va TTL ichida ishlaydi."""
-    entry = _pending_exchange_codes.pop(payload.code, None)
-    if not entry:
+    try:
+        access_token = ephemeral_state.consume(f"google:exchange:{payload.code}")
+    except StateStoreUnavailable as exc:
+        logger.error("Google exchange-code storage is unavailable.")
+        raise HTTPException(status_code=503, detail="Google kirish xizmati vaqtincha mavjud emas.") from exc
+    if access_token is None:
         raise HTTPException(status_code=400, detail="Kod yaroqsiz yoki muddati o'tgan")
-    access_token, expires = entry
-    if datetime.datetime.utcnow() > expires:
-        raise HTTPException(status_code=400, detail="Kod muddati o'tgan")
     _set_auth_cookies(response, access_token)
     return TokenResponse(access_token="" if AUTH_COOKIE_MODE else access_token)
 
