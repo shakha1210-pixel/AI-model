@@ -39,7 +39,7 @@ def _register_test_account(email: str, ism: str = "Pytest", password: str = "pyt
             json={"ism": ism, "email": email, "password": password, "accepted_terms": True},
         )
         assert start.status_code == 200, start.text
-        code_match = re.search(r"tasdiqlash kodi: (\\d{6})", sent["body"])
+        code_match = re.search(r"tasdiqlash kodi: (\d{6})", sent["body"])
         assert code_match, sent
         verified = client.post(
             "/auth/register/verify-email",
@@ -287,7 +287,7 @@ def test_registration_does_not_create_user_before_email_otp(monkeypatch):
     )
     assert login_before_verify.status_code == 401
     import re
-    code = re.search(r"tasdiqlash kodi: (\\d{6})", sent["body"]).group(1)
+    code = re.search(r"tasdiqlash kodi: (\d{6})", sent["body"]).group(1)
     verified = client.post(
         "/auth/register/verify-email", json={"email": email, "code": code}
     )
