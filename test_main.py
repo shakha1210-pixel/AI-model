@@ -72,6 +72,14 @@ def test_health():
     assert response.json() == {"status": "ok"}
 
 
+def test_private_auth_responses_are_not_cacheable():
+    response = client.get("/auth/me")
+    assert response.status_code == 401
+    assert response.headers["cache-control"] == "private, no-store, max-age=0"
+    assert response.headers["pragma"] == "no-cache"
+    assert response.headers["expires"] == "0"
+
+
 def test_root_serves_landing_and_chat_stays_at_index():
     root = client.get("/")
     assert root.status_code == 200
