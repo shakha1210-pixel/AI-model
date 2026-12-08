@@ -1111,3 +1111,56 @@ def test_httponly_cookie_auth_and_csrf(monkeypatch):
     )
     assert logout_response.status_code == 200
     assert cookie_client.get("/auth/me").status_code == 401
+
+def test_auth_session_revoked_on_logout():
+    import uuid
+
+    email = f"revoke-{uuid.uuid4().hex[:10]}@misol.uz"
+    headers = _register_test_account(email)
+    listed = client.get("/auth/sessions", headers=headers)
+    assert listed.status_code == 200, listed.text
+    sessions = listed.json()["sessions"]
+    assert len(sessions) == 1
+    assert sessions[0]["current"] is True
+
+    logout = client.post("/auth/logout", headers=headers)
+    assert logout.status_code == 200
+    assert logout.json()["revoked"] is True
+    assert client.get("/auth/me", headers=headers).status_code == 401
+    assert client.get("/auth/sessions", headers=headers).status_code == 401
+
+
+def test_logout_all_revokes_every_user_session():
+    import uuid
+
+    email = f"revokeall-{uuid.uuid4().hex[:10]}@misol.uz"
+    first_headers = _register_test_account(email)
+    second_login = client.post(
+        "/auth/login", data={"username": email, "password": "pytest-parol-1234"}
+    )
+    assert second_login.status_code == 200
+    second_headers = {"Authorization": f"Bearer {second_login.json()['access_token']}"}
+
+    before = client.get("/auth/sessions", headers=first_headers)
+    assert before.status_code == 200
+    assert len(before.json()["sessions"]) == 2
+
+    result = client.post("/auth/logout-all", headers=first_headers)
+    assert result.status_code == 200
+    assert result.json()["revoked_sessions"] == 2
+    assert client.get("/auth/me", headers=first_headers).status_code == 401
+    assert client.get("/auth/me", headers=second_headers).status_code == 401
+
+
+def test_user_cannot_revoke_another_users_session():
+    import uuid
+
+    owner_headers = _register_test_account(f"owner-{uuid.uuid4().hex[:10]}@misol.uz")
+    other_headers = _register_test_account(f"other-{uuid.uuid4().hex[:10]}@misol.uz")
+    owner_sessions = client.get("/auth/sessions", headers=owner_headers).json()["sessions"]
+    session_id = owner_sessions[0]["id"]
+
+    attempt = client.delete(f"/auth/sessions/{session_id}", headers=other_headers)
+    assert attempt.status_code == 404
+    assert client.get("/auth/me", headers=owner_headers).status_code == 200
+
