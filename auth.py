@@ -315,7 +315,7 @@ def register_start(payload: RegisterRequest, request: Request) -> dict:
 
 
 @router.post("/register/verify-email", response_model=TokenResponse)
-def register_verify_email(payload: VerifyEmailRequest, request: Request) -> TokenResponse:
+def register_verify_email(payload: VerifyEmailRequest, request: Request, response: Response) -> TokenResponse:
     try:
         check_auth_rate_limit(_client_ip(request))
     except RateLimitExceeded as exc:
@@ -358,7 +358,9 @@ def register_verify_email(payload: VerifyEmailRequest, request: Request) -> Toke
         db.delete(pending)
         db.commit()
         db.refresh(user)
-        return TokenResponse(access_token=create_access_token(user.id))
+        token = create_access_token(user.id)
+        _set_auth_cookies(response, token)
+        return TokenResponse(access_token="" if AUTH_COOKIE_MODE else token)
 
 
 @router.post("/register", response_model=TokenResponse)
@@ -370,7 +372,7 @@ def register_legacy_disabled(payload: RegisterRequest) -> TokenResponse:
 
 
 @router.post("/login", response_model=TokenResponse)
-def login(request: Request, form_data: OAuth2PasswordRequestForm = Depends()) -> TokenResponse:
+def login(request: Request, response: Response, form_data: OAuth2PasswordRequestForm = Depends()) -> TokenResponse:
     # Brute-force himoyasi: bir IP manzil belgilangan vaqt oynasida cheklangan
     # sondagina login urinishi qila oladi — ENABLE_AUTH yoqilgan bo'lsa HAR
     # DOIM faol (ENABLE_RATE_LIMIT bayrog'iga bog'liq emas).
@@ -390,7 +392,9 @@ def login(request: Request, form_data: OAuth2PasswordRequestForm = Depends()) ->
             raise HTTPException(status_code=403, detail="Email manzili tasdiqlanmagan")
         if not verify_password(form_data.password, user.parol_hash):
             raise HTTPException(status_code=401, detail="Email yoki parol noto'g'ri")
-        return TokenResponse(access_token=create_access_token(user.id))
+        token = create_access_token(user.id)
+        _set_auth_cookies(response, token)
+        return TokenResponse(access_token="" if AUTH_COOKIE_MODE else token)
 
 
 class ForgotPasswordRequest(BaseModel):
@@ -643,7 +647,7 @@ async def google_callback(
 
 
 @router.post("/google/exchange", response_model=TokenResponse)
-def exchange_google_code(payload: ExchangeRequest) -> TokenResponse:
+def exchange_google_code(payload: ExchangeRequest, response: Response) -> TokenResponse:
     """login.html shu endpointga bir martalik kodni yuborib, haqiqiy JWT
     tokenni oladi. Kod faqat bir marta va TTL ichida ishlaydi."""
     entry = _pending_exchange_codes.pop(payload.code, None)
@@ -652,4 +656,11 @@ def exchange_google_code(payload: ExchangeRequest) -> TokenResponse:
     access_token, expires = entry
     if datetime.datetime.utcnow() > expires:
         raise HTTPException(status_code=400, detail="Kod muddati o'tgan")
-    return TokenResponse(access_token=access_token)
+    _set_auth_cookies(response, access_token)
+    return TokenResponse(access_token="" if AUTH_COOKIE_MODE else access_token)
+
+
+@router.post("/logout")
+def logout(response: Response) -> dict:
+    _clear_auth_cookies(response)
+    return {"message": "Sessiya yakunlandi."}
