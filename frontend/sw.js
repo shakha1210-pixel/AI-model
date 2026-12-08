@@ -8,7 +8,7 @@ const CACHE_NAME = "apeiron-static-v1";
 
 // Legacy API yo'llari. Yangi API endpointlar /api/ ostida bo'ladi;
 // ularning barchasi quyida alohida ravishda cache'dan chiqariladi.
-const API_PATH_RE = /^\\/(chat|auth|history|sessions|files|projects|google-docs|rate-limit|usage|health)(\\/|$)/;
+const API_PATH_RE = /^\/(chat|auth|history|sessions|files|projects|google-docs|rate-limit|usage|health)(\/|$)/;
 
 self.addEventListener("install", (event) => {
   self.skipWaiting();
@@ -41,7 +41,7 @@ self.addEventListener("fetch", (event) => {
       .then((response) => {
         if (response && response.ok && response.type === "basic") {
           const cacheControl = response.headers.get("Cache-Control") || "";
-          if (!/\\b(no-store|private)\\b/i.test(cacheControl)) {
+          if (!/\b(no-store|private)\b/i.test(cacheControl)) {
             const clone = response.clone();
             caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));
           }
