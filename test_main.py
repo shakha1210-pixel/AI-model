@@ -292,10 +292,26 @@ def test_registration_does_not_create_user_before_email_otp(monkeypatch):
         "/auth/register/verify-email", json={"email": email, "code": code}
     )
     assert verified.status_code == 200
+    reused_code = client.post(
+        "/auth/register/verify-email", json={"email": email, "code": code}
+    )
+    assert reused_code.status_code == 400
     login_after_verify = client.post(
         "/auth/login", data={"username": email, "password": "parol-123456"}
     )
     assert login_after_verify.status_code == 200
+
+
+def test_google_login_rejects_unverified_email():
+    from fastapi import HTTPException
+    import pytest
+
+    with pytest.raises(HTTPException) as exc:
+        auth._verified_google_email({"email": "fake@example.com", "email_verified": False})
+    assert exc.value.status_code == 403
+    assert auth._verified_google_email(
+        {"email": "Verified@Example.com", "email_verified": True}
+    ) == "verified@example.com"
 
 
 def test_register_requires_accepted_terms():
