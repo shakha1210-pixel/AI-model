@@ -409,14 +409,30 @@ def test_forgot_password_and_reset_flow(monkeypatch):
     assert forgot_res.status_code == 200
     assert sent["to"] == email
 
-    # Token to'g'ridan-to'g'ri xotiradagi lug'atdan olinadi (email matnini
-    # parslashning hojati yo'q) — eng so'nggi qo'shilgan token shu foydalanuvchiga tegishli.
-    token = list(auth._pending_reset_tokens.keys())[-1]
+    # Email matnidagi fragmentdan tokenni olamiz; bazada faqat HMAC hash saqlanishi kerak.
+    import re
+    token_match = re.search(r"#token=([A-Za-z0-9_-]+)", sent["body"])
+    assert token_match, sent["body"]
+    token = token_match.group(1)
+    with auth.SessionLocal() as db:
+        stored = db.get(auth.PasswordResetToken, auth._password_reset_token_hash(token))
+        assert stored is not None
+        assert stored.token_hash != token
+        assert stored.used_at is None
+
+    too_long = client.post(
+        "/auth/reset-password",
+        json={"token": token, "new_password": "x" * 73},
+    )
+    assert too_long.status_code == 400
 
     reset_res = client.post(
         "/auth/reset-password", json={"token": token, "new_password": "yangi-parol-5678"}
     )
     assert reset_res.status_code == 200
+    with auth.SessionLocal() as db:
+        stored = db.get(auth.PasswordResetToken, auth._password_reset_token_hash(token))
+        assert stored.used_at is not None
     # Parol tiklangach, avvalgi qurilmalardagi sessiyalar ham bekor qilinadi.
     assert client.get("/auth/me", headers=old_session_headers).status_code == 401
 
@@ -449,13 +465,11 @@ def test_reset_password_invalid_token():
 def test_reset_password_rejects_short_password(monkeypatch):
     if not main.ENABLE_AUTH:
         return
-    import datetime as _dt
-
-    token = "test-qisqa-parol-token"
-    auth._pending_reset_tokens[token] = (
-        "fake-user-id", _dt.datetime.utcnow() + _dt.timedelta(minutes=5)
+    # Password length is validated before token lookup/consumption.
+    response = client.post(
+        "/auth/reset-password",
+        json={"token": "not-a-real-reset-token", "new_password": "123"},
     )
-    response = client.post("/auth/reset-password", json={"token": token, "new_password": "123"})
     assert response.status_code == 400
 
 
@@ -1274,3 +1288,23 @@ def test_auth_endpoints_fail_closed_when_rate_limit_backend_is_unavailable(monke
         "accepted_terms": True,
     })
     assert response.status_code == 503
+
+def test_forgot_password_email_failure_removes_persisted_token(monkeypatch):
+    import uuid
+
+    email = f"reset-mail-fail-{uuid.uuid4().hex[:10]}@misol.uz"
+    _register_test_account(email)
+
+    def fail_email(*_args, **_kwargs):
+        raise auth.HTTPException(status_code=500, detail="smtp unavailable")
+
+    monkeypatch.setattr(auth, "_send_email", fail_email)
+    response = client.post("/auth/forgot-password", json={"email": email})
+    assert response.status_code == 500
+    with auth.SessionLocal() as db:
+        user = db.query(auth.User).filter(auth.User.email == email).first()
+        assert user is not None
+        assert db.query(auth.PasswordResetToken).filter(
+            auth.PasswordResetToken.user_id == user.id
+        ).count() == 0
+

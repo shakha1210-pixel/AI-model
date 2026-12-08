@@ -22,7 +22,7 @@ from jose import JWTError, jwt
 from passlib.context import CryptContext
 from pydantic import BaseModel, EmailStr
 
-from database import AuthSession, PendingEmailVerification, SessionLocal, User, init_db
+from database import AuthSession, PasswordResetToken, PendingEmailVerification, SessionLocal, User, init_db
 from rate_limiter import RateLimitBackendUnavailable, RateLimitExceeded, check_auth_rate_limit
 
 # TODO: bu maxfiy kalitni albatta o'zgartiring va faqat .env faylida saqlang!
@@ -88,7 +88,6 @@ FRONTEND_RESET_PASSWORD_URL = os.getenv(
     "FRONTEND_RESET_PASSWORD_URL", "http://127.0.0.1:8000/reset-password.html"
 )
 _RESET_TOKEN_TTL_SECONDS = 60 * 60  # 1 soat
-_pending_reset_tokens: dict[str, tuple[str, datetime.datetime]] = {}
 
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/auth/login", auto_error=False)
@@ -460,6 +459,12 @@ class ResetPasswordRequest(BaseModel):
     new_password: str
 
 
+def _password_reset_token_hash(token: str) -> str:
+    return hmac.new(
+        JWT_SECRET.encode("utf-8"), token.encode("utf-8"), hashlib.sha256
+    ).hexdigest()
+
+
 def _send_email(to_email: str, subject: str, body: str) -> None:
     if not (SMTP_HOST and SMTP_USER and SMTP_PASSWORD):
         raise HTTPException(
@@ -482,60 +487,101 @@ def _send_email(to_email: str, subject: str, body: str) -> None:
 
 @router.post("/forgot-password")
 def forgot_password(payload: ForgotPasswordRequest, request: Request) -> dict:
-    """Parolni tiklash havolasini emailga yuboradi. XAVFSIZLIK: email
-    ro'yxatdan o'tganmi yoki yo'qmi — HAR DOIM bir xil (umumiy) javob
-    qaytariladi, aks holda bu endpoint orqali ro'yxatdagi emaillarni
-    "sanab chiqish" (enumeration) mumkin bo'lardi."""
+    """Email mavjudligini oshkor qilmasdan, bazada bir martalik reset token yaratadi."""
     _enforce_auth_rate_limit(request)
-
     generic_response = {
         "message": "Agar bu email ro'yxatdan o'tgan bo'lsa, parolni tiklash havolasi yuborildi."
     }
 
+    import secrets
+
     with SessionLocal() as db:
-        user = db.query(User).filter(User.email == payload.email).first()
+        user = db.query(User).filter(User.email == str(payload.email).lower()).first()
         if not user or not user.parol_hash:
-            # Google orqali ro'yxatdan o'tgan (parolsiz) yoki mavjud bo'lmagan
-            # email — baribir bir xil javob qaytaramiz.
             return generic_response
 
-        import secrets
+        now = datetime.datetime.utcnow()
+        # Oldingi linklarni va muddati o'tgan yozuvlarni bekor qilamiz.
+        db.query(PasswordResetToken).filter(
+            (PasswordResetToken.user_id == user.id)
+            & (PasswordResetToken.used_at.is_(None))
+        ).delete(synchronize_session=False)
+        db.query(PasswordResetToken).filter(
+            PasswordResetToken.expires_at <= now
+        ).delete(synchronize_session=False)
 
         token = secrets.token_urlsafe(32)
-        expires = datetime.datetime.utcnow() + datetime.timedelta(seconds=_RESET_TOKEN_TTL_SECONDS)
-        _pending_reset_tokens[token] = (user.id, expires)
+        token_hash = _password_reset_token_hash(token)
+        expires = now + datetime.timedelta(seconds=_RESET_TOKEN_TTL_SECONDS)
+        db.add(
+            PasswordResetToken(
+                token_hash=token_hash,
+                user_id=user.id,
+                created_at=now,
+                expires_at=expires,
+            )
+        )
+        db.commit()
 
-    reset_link = f"{FRONTEND_RESET_PASSWORD_URL}?token={token}"
-    _send_email(
-        payload.email,
-        "Apeiron — parolni tiklash",
-        (
-            "Salom!\n\nHisobingiz uchun parolni tiklash so'rovi yuborildi. "
-            f"Quyidagi havola orqali yangi parol o'rnating (1 soat amal qiladi):\n\n{reset_link}\n\n"
-            "Agar bu so'rovni siz yubormagan bo'lsangiz, bu xabarni e'tiborsiz qoldiring."
-        ),
-    )
+    # Fragment brauzer/server URL loglariga query token sifatida tushmaydi.
+    reset_link = f"{FRONTEND_RESET_PASSWORD_URL}#token={token}"
+    try:
+        _send_email(
+            str(payload.email),
+            "Apeiron — parolni tiklash",
+            (
+                "Salom!\n\nHisobingiz uchun parolni tiklash so'rovi yuborildi. "
+                f"Quyidagi havola orqali yangi parol o'rnating (1 soat amal qiladi):\n\n{reset_link}\n\n"
+                "Agar bu so'rovni siz yubormagan bo'lsangiz, bu xabarni e'tiborsiz qoldiring."
+            ),
+        )
+    except Exception:
+        with SessionLocal() as db:
+            db.query(PasswordResetToken).filter(
+                PasswordResetToken.token_hash == token_hash
+            ).delete(synchronize_session=False)
+            db.commit()
+        raise
     return generic_response
 
 
 @router.post("/reset-password")
-def reset_password(payload: ResetPasswordRequest) -> dict:
-    entry = _pending_reset_tokens.pop(payload.token, None)
-    if not entry:
-        raise HTTPException(status_code=400, detail="Havola yaroqsiz yoki muddati o'tgan")
-    user_id, expires = entry
-    if datetime.datetime.utcnow() > expires:
-        raise HTTPException(status_code=400, detail="Havola muddati o'tgan")
+def reset_password(payload: ResetPasswordRequest, request: Request) -> dict:
+    _enforce_auth_rate_limit(request)
     if len(payload.new_password) < 6:
         raise HTTPException(status_code=400, detail="Parol kamida 6 belgidan iborat bo'lishi kerak")
+    if len(payload.new_password.encode("utf-8")) > 72:
+        raise HTTPException(status_code=400, detail="Parol 72 baytdan oshmasligi kerak")
 
+    token_hash = _password_reset_token_hash(payload.token)
+    now = datetime.datetime.utcnow()
     with SessionLocal() as db:
-        user = db.get(User, user_id)
+        # Atomik compare-and-set: parallel so'rovlardan faqat bittasi tokenni sarflaydi.
+        consumed = db.query(PasswordResetToken).filter(
+            PasswordResetToken.token_hash == token_hash,
+            PasswordResetToken.used_at.is_(None),
+            PasswordResetToken.expires_at > now,
+        ).update({PasswordResetToken.used_at: now}, synchronize_session=False)
+        if consumed != 1:
+            raise HTTPException(status_code=400, detail="Havola yaroqsiz yoki muddati o'tgan")
+
+        reset_record = db.get(PasswordResetToken, token_hash)
+        user = db.get(User, reset_record.user_id) if reset_record else None
         if not user:
             raise HTTPException(status_code=400, detail="Foydalanuvchi topilmadi")
+
         user.parol_hash = hash_password(payload.new_password)
         revoked_count = _revoke_user_sessions(db, user.id)
+        # Bir marta muvaffaqiyatli reset qilingach, shu userning qolgan linklari ham bekor bo'ladi.
+        other_tokens = db.query(PasswordResetToken).filter(
+            PasswordResetToken.user_id == user.id,
+            PasswordResetToken.token_hash != token_hash,
+            PasswordResetToken.used_at.is_(None),
+        ).all()
+        for item in other_tokens:
+            item.used_at = now
         db.commit()
+
     return {
         "message": "Parol muvaffaqiyatli o'zgartirildi",
         "revoked_sessions": revoked_count,
