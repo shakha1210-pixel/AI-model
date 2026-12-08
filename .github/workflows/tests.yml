@@ -16,6 +16,10 @@ jobs:
     env:
       # Non-production key used only to import auth.py during tests.
       JWT_SECRET: ci-only-test-secret-not-for-production-000000000000000000000000
+      ENABLE_AUTH: "true"
+      ENABLE_DATABASE: "true"
+      DATABASE_URL: sqlite:///./test_app.db
+      AUTH_RATE_LIMIT_MAX_REQUESTS: "200"
     strategy:
       fail-fast: false
       matrix:
