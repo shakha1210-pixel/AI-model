@@ -41,7 +41,7 @@ class User(Base):
     # oynasini ko'rsatadi).
     terms_accepted_at = Column(DateTime, nullable=True)
     # Eski akkauntlar migratsiyada grandfather qilinadi; yangi akkaunt faqat OTP dan so'ng yaratiladi.
-    email_verified = Column(Boolean, nullable=False, default=True, server_default="1")
+    email_verified = Column(Boolean, nullable=False, default=True, server_default=text("true"))
 
     sessions = relationship("ChatSession", back_populates="user")
     provider_connections = relationship(
@@ -207,7 +207,7 @@ def _migrate_add_missing_columns() -> None:
         if "email_verified" not in columns:
             with engine.begin() as conn:
                 # Mavjud foydalanuvchilarni login'dan kutilmaganda chiqarib yubormaslik uchun grandfather qilamiz.
-                conn.execute(text("ALTER TABLE users ADD COLUMN email_verified BOOLEAN NOT NULL DEFAULT 1"))
+                conn.execute(text("ALTER TABLE users ADD COLUMN email_verified BOOLEAN NOT NULL DEFAULT TRUE"))
 
 
 def get_or_create_session(
