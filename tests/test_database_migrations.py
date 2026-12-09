@@ -28,10 +28,11 @@ def test_fresh_database_upgrade_and_downgrade_are_safe(tmp_path, monkeypatch):
         assert "messages" in tables
         assert "prompt_templates" in tables
         assert "workspace_agents" in tables
+        assert "vector_spaces" in tables
         assert "alembic_version" in tables
         assert connection.execute(
             "SELECT version_num FROM alembic_version"
-        ).fetchone()[0] == "0002_agent_fallback_routes"
+        ).fetchone()[0] == "0003_vector_space_registry"
     finally:
         connection.close()
 

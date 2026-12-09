@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr
 from sqlalchemy.orm import Session
 
 from auth import get_current_user
-from database import Agent, ProviderConnection, SessionLocal, User
+from database import Agent, ProviderConnection, SessionLocal, User, VectorSpace
 from workspace.adapters.base import GenerationRequest, ModelMessage, ProviderAdapterError
 from workspace.adapters.factory import get_provider_adapter
 from workspace.credentials.encryption import (
@@ -172,6 +172,12 @@ def delete_connection(
             status_code=409,
             detail="Delete or reassign agents using this connection before deleting it",
         )
+    # Vector-space metadata belongs to the connection and must be removed
+    # explicitly as well (SQLite deployments may not enforce FK cascades).
+    db.query(VectorSpace).filter(
+        VectorSpace.provider_connection_id == connection_id,
+        VectorSpace.user_id == current_user.id,
+    ).delete(synchronize_session=False)
     db.delete(connection)
     db.commit()
     return {"status": "deleted"}

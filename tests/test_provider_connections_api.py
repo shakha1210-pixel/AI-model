@@ -447,3 +447,27 @@ def test_vector_space_list_and_delete_are_tenant_scoped(api_context):
     deleted = client.delete(f"/api/workspace/vector-spaces/{space_id}")
     assert deleted.status_code == 200
     assert deleted.json()["status"] == "deleted"
+
+
+
+def test_deleting_provider_connection_removes_its_vector_space_metadata(api_context, monkeypatch):
+    client, TestingSession, user, _ = api_context
+    created = _create_openai_connection(client)
+    connection_id = created.json()["id"]
+    with TestingSession() as db:
+        db.add(VectorSpace(
+            user_id=user.id,
+            provider_connection_id=connection_id,
+            provider_id="openai",
+            model_id="embed-model",
+            dimensions=3,
+            task_type="DEFAULT",
+        ))
+        db.commit()
+
+    response = client.delete(f"/api/workspace/connections/{connection_id}")
+    assert response.status_code == 200
+    with TestingSession() as db:
+        assert db.query(VectorSpace).filter_by(
+            provider_connection_id=connection_id
+        ).count() == 0

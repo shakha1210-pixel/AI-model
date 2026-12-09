@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
 from auth import get_current_user
-from database import ProviderConnection, SessionLocal, User, VectorSpace
+from database import SessionLocal, User, VectorSpace
 
 
 router = APIRouter(prefix="/api/workspace/vector-spaces", tags=["workspace-vector-spaces"])
