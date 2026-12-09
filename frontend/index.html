@@ -113,7 +113,7 @@
         <span></span>
         <div class="topbar-actions">
           <span id="rate-limit-badge" class="rate-limit-badge" hidden></span>
-          <button type="button" class="icon-btn history-toggle" id="history-toggle" aria-label="Chat tarixini ochish" title="Chat tarixi">
+          <button type="button" class="icon-btn history-toggle" id="history-toggle" aria-label="Chat tarixini ochish" aria-controls="history-panel" aria-expanded="false" title="Chat tarixi">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 5h18M3 12h18M3 19h18"/></svg>
           </button>
         </div>
@@ -267,13 +267,23 @@
       const historyNewChat = document.getElementById("history-new-chat");
       const mq = window.matchMedia("(max-width: 860px)");
 
+      function setHistoryPanelOpen(open) {
+        historyPanel?.classList.toggle("is-open", open);
+        historyScrim?.classList.toggle("is-open", open);
+        historyToggle?.setAttribute("aria-expanded", String(open));
+      }
       function closeHistoryPanel() {
-        historyPanel?.classList.remove("is-open");
-        historyScrim?.classList.remove("is-open");
+        setHistoryPanelOpen(false);
       }
       historyToggle?.addEventListener("click", () => {
-        historyPanel?.classList.toggle("is-open");
-        historyScrim?.classList.toggle("is-open");
+        const isOpen = historyPanel?.classList.contains("is-open") ?? false;
+        setHistoryPanelOpen(!isOpen);
+      });
+      document.addEventListener("keydown", (event) => {
+        if (event.key === "Escape" && historyPanel?.classList.contains("is-open")) {
+          closeHistoryPanel();
+          historyToggle?.focus();
+        }
       });
       historyClose?.addEventListener("click", closeHistoryPanel);
       historyScrim?.addEventListener("click", closeHistoryPanel);
