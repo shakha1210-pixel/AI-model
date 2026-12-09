@@ -563,7 +563,6 @@
       }
 
       const sessionId = getOrCreateSessionId();
-      connectBtn.href = `/google-docs/connect/${encodeURIComponent(sessionId)}`;
       statusEl.textContent = I18N.t("settings.integrations.googleDocsDesc");
       connectBtn.textContent = I18N.t("settings.integrations.connect");
 
@@ -571,6 +570,25 @@
         statusEl.textContent = I18N.t("settings.integrations.connectedDesc");
         connectBtn.textContent = I18N.t("settings.integrations.reconnect");
       }
+
+      connectBtn.addEventListener("click", async (event) => {
+        event.preventDefault();
+        connectBtn.setAttribute("aria-disabled", "true");
+        try {
+          const response = await window.AuthFetch.authFetch(
+            `/google-docs/connect/${encodeURIComponent(sessionId)}`,
+            { method: "POST" }
+          );
+          const data = await response.json().catch(() => ({}));
+          if (!response.ok || !data.authorization_url) {
+            throw new Error(data.detail || I18N.t("settings.integrations.connectFailed"));
+          }
+          window.location.assign(data.authorization_url);
+        } catch (error) {
+          statusEl.textContent = error.message;
+          connectBtn.removeAttribute("aria-disabled");
+        }
+      });
 
       // MUHIM: i18n.js DOMContentLoaded'da BARCHA [data-i18n] elementlarni
       // qayta yozadi — shu status/tugma matni statik data-i18n orqali EMAS,
@@ -581,7 +599,7 @@
         showConnected();
         window.history.replaceState({}, "", window.location.pathname);
       } else {
-        fetch(`/google-docs/status/${encodeURIComponent(sessionId)}`)
+        window.AuthFetch.authFetch(`/google-docs/status/${encodeURIComponent(sessionId)}`)
           .then((res) => (res.ok ? res.json() : null))
           .then((data) => {
             if (data && data.connected) showConnected();
