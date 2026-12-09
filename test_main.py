@@ -1381,3 +1381,24 @@ def test_ephemeral_state_uses_atomic_redis_consume_and_fails_closed(monkeypatch)
     monkeypatch.setattr(ephemeral_state, "_redis_client", BrokenRedis())
     with pytest.raises(ephemeral_state.StateStoreUnavailable):
         ephemeral_state.put("test:fail-closed", "value", 60)
+
+
+
+def test_python_execution_stays_disabled_with_legacy_confirmation_flag(monkeypatch):
+    """Eski qo'lda tasdiqlash bayrog'i sandbox yaratmaydi va kodni yoqmaydi."""
+    import asyncio
+    import tools
+
+    monkeypatch.setenv("CODE_EXECUTION_SANDBOX_CONFIRMED", "true")
+    assert tools.CODE_EXECUTION_AVAILABLE is False
+
+    result = asyncio.run(
+        tools.dispatch_tool_call(
+            "run_python_code",
+            {"code": "raise RuntimeError('must never execute')"},
+            session_id="legacy-flag-test",
+        )
+    )
+    assert result["exit_code"] == -1
+    assert result["stdout"] == ""
+    assert "sandbox" in result["stderr"].lower()
