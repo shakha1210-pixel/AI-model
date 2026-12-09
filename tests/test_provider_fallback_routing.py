@@ -55,15 +55,24 @@ async def test_success_clears_previous_cooldown():
     route = FallbackCandidate("connection-a", "model-a")
     await store.set("tenant-1", route, 30)
 
+    class ProbeCooldownStore(MemoryCooldownStore):
+        async def remaining(self, user_id, candidate):
+            # Simulate a scheduled half-cooldown health probe that is allowed
+            # to test the route before the full cooldown expires.
+            return 0
+
+    probe_store = ProbeCooldownStore()
+    await probe_store.set("tenant-1", route, 30)
+
     async def dispatch(_):
         return _result("provider-a")
 
     result, attempts = await generate_with_fallback(
-        user_id="tenant-1", candidates=[route], dispatch=dispatch, cooldown_store=store
+        user_id="tenant-1", candidates=[route], dispatch=dispatch, cooldown_store=probe_store
     )
     assert result.provider == "provider-a"
     assert attempts == 1
-    assert await store.remaining("tenant-1", route) == 0
+    assert await probe_store.remaining("tenant-1", route) == 0
 
 
 @pytest.mark.asyncio
