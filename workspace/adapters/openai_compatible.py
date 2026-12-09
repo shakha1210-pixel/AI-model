@@ -21,6 +21,15 @@ from workspace.adapters.base import (
     Usage,
 )
 from workspace.providers import get_provider
+from workspace.routing.retry import retry_delay_from_response
+
+
+def _safe_error_body(response: httpx.Response) -> Any:
+    """Read only structured error metadata; never expose or retain the body."""
+    try:
+        return response.json()
+    except (ValueError, UnicodeDecodeError):
+        return None
 
 
 class OpenAICompatibleAdapter:
@@ -113,7 +122,11 @@ class OpenAICompatibleAdapter:
                 f"Provider request failed (HTTP {status})",
                 provider=self.provider_id,
                 status_code=status,
-                retryable=status in {408, 409, 425, 429} or status >= 500,
+                retryable=status in {408, 409, 425} or status == 429 or status >= 500,
+                retry_after_seconds=retry_delay_from_response(
+                    exc.response.headers.get("retry-after"),
+                    _safe_error_body(exc.response),
+                ),
             ) from None
 
     @staticmethod
