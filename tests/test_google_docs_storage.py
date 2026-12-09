@@ -107,13 +107,13 @@ def test_generic_secret_encryption_requires_its_own_configured_key(monkeypatch):
 
 def test_google_docs_session_owner_check_rejects_missing_and_foreign_sessions(monkeypatch):
     monkeypatch.setattr(google_docs_tool, "ENABLE_AUTH", True)
-    monkeypatch.setattr(google_docs_tool, "get_session_owner", lambda session_id: None)
+    monkeypatch.setattr(google_docs_tool, "get_session_owner", lambda session_id: None, raising=False)
     user = type("User", (), {"id": "user-a"})()
     with pytest.raises(google_docs_tool.HTTPException) as missing:
         google_docs_tool._assert_session_owner("missing-session", user)
     assert missing.value.status_code == 403
 
-    monkeypatch.setattr(google_docs_tool, "get_session_owner", lambda session_id: "user-b")
+    monkeypatch.setattr(google_docs_tool, "get_session_owner", lambda session_id: "user-b", raising=False)
     with pytest.raises(google_docs_tool.HTTPException) as foreign:
         google_docs_tool._assert_session_owner("foreign-session", user)
     assert foreign.value.status_code == 403
@@ -121,7 +121,7 @@ def test_google_docs_session_owner_check_rejects_missing_and_foreign_sessions(mo
 
 def test_google_docs_session_owner_check_allows_owner_and_guest_mode(monkeypatch):
     monkeypatch.setattr(google_docs_tool, "ENABLE_AUTH", True)
-    monkeypatch.setattr(google_docs_tool, "get_session_owner", lambda session_id: "user-a")
+    monkeypatch.setattr(google_docs_tool, "get_session_owner", lambda session_id: "user-a", raising=False)
     user = type("User", (), {"id": "user-a"})()
     google_docs_tool._assert_session_owner("owned-session", user)
 
@@ -132,7 +132,7 @@ def test_google_docs_session_owner_check_allows_owner_and_guest_mode(monkeypatch
 @pytest.mark.asyncio
 async def test_google_docs_tool_dispatch_rejects_unowned_session(monkeypatch):
     monkeypatch.setattr(google_docs_tool, "ENABLE_AUTH", True)
-    monkeypatch.setattr(google_docs_tool, "get_session_owner", lambda session_id: None)
+    monkeypatch.setattr(google_docs_tool, "get_session_owner", lambda session_id: None, raising=False)
     result = await google_docs_tool.dispatch(
         "google_docs_read", {"document_id": "doc-id"}, session_id="missing-session"
     )
