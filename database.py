@@ -104,6 +104,21 @@ class ChatSession(Base):
     )
 
 
+class PromptTemplate(Base):
+    """A user's reusable prompt, stored independently from chat messages."""
+
+    __tablename__ = "prompt_templates"
+
+    id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
+    user_id = Column(String, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    title = Column(String(120), nullable=False)
+    content = Column(Text, nullable=False)
+    category = Column(String(60), nullable=False, default="Umumiy", server_default="Umumiy")
+    is_favorite = Column(Boolean, nullable=False, default=False, server_default=text("false"))
+    created_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False)
+    updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow, nullable=False)
+
+
 class SessionPreference(Base):
     """Per-session title and organization metadata; separate table keeps old sessions intact."""
 
@@ -368,6 +383,69 @@ def list_sessions(user_id: str | None = None, include_archived: bool = False) ->
             })
         result.sort(key=lambda item: item["is_pinned"], reverse=True)
         return result
+
+
+def create_prompt(user_id: str, title: str, content: str, category: str = "Umumiy") -> dict:
+    with SessionLocal() as db:
+        if db.query(PromptTemplate).filter(PromptTemplate.user_id == user_id).count() >= 100:
+            raise ValueError("prompt_limit_reached")
+        prompt = PromptTemplate(
+            user_id=user_id, title=title, content=content, category=category or "Umumiy"
+        )
+        db.add(prompt)
+        db.commit()
+        db.refresh(prompt)
+        return _prompt_dict(prompt)
+
+
+def _prompt_dict(prompt: PromptTemplate) -> dict:
+    return {
+        "id": prompt.id,
+        "title": prompt.title,
+        "content": prompt.content,
+        "category": prompt.category,
+        "is_favorite": bool(prompt.is_favorite),
+        "created_at": prompt.created_at.isoformat(),
+        "updated_at": prompt.updated_at.isoformat(),
+    }
+
+
+def list_prompts(user_id: str) -> list[dict]:
+    with SessionLocal() as db:
+        prompts = (
+            db.query(PromptTemplate)
+            .filter(PromptTemplate.user_id == user_id)
+            .order_by(PromptTemplate.is_favorite.desc(), PromptTemplate.updated_at.desc())
+            .all()
+        )
+        return [_prompt_dict(prompt) for prompt in prompts]
+
+
+def update_prompt(user_id: str, prompt_id: str, changes: dict) -> dict:
+    allowed = {"title", "content", "category", "is_favorite"}
+    if not changes or set(changes) - allowed:
+        raise ValueError("invalid_prompt_update")
+    with SessionLocal() as db:
+        prompt = db.query(PromptTemplate).filter(
+            PromptTemplate.id == prompt_id, PromptTemplate.user_id == user_id
+        ).first()
+        if prompt is None:
+            raise LookupError("prompt_not_found")
+        for key, value in changes.items():
+            setattr(prompt, key, value)
+        prompt.updated_at = datetime.datetime.utcnow()
+        db.commit()
+        db.refresh(prompt)
+        return _prompt_dict(prompt)
+
+
+def delete_prompt(user_id: str, prompt_id: str) -> bool:
+    with SessionLocal() as db:
+        deleted = db.query(PromptTemplate).filter(
+            PromptTemplate.id == prompt_id, PromptTemplate.user_id == user_id
+        ).delete()
+        db.commit()
+        return bool(deleted)
 
 
 def update_session_preferences(session_id: str, user_id: str | None, changes: dict) -> dict:
