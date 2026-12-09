@@ -68,8 +68,11 @@ def test_initial_revision_refuses_existing_unversioned_database(tmp_path, monkey
         assert connection.execute(
             "SELECT email FROM users WHERE id='existing-user'"
         ).fetchone()[0] == "kept@example.test"
-        assert connection.execute(
-            "SELECT name FROM sqlite_master WHERE type='table' AND name='alembic_version'"
-        ).fetchone() is None
+        # Alembic creates its bookkeeping table before calling the revision;
+        # the failed revision must leave it empty so no false baseline is recorded.
+        version_row = connection.execute(
+            "SELECT version_num FROM alembic_version"
+        ).fetchone()
+        assert version_row is None
     finally:
         connection.close()
