@@ -2034,6 +2034,7 @@ button {
   margin-top: 18px;
 }
 .agent-builder__prompt,
+.agent-builder__fallbacks,
 .agent-builder__permissions,
 .agent-builder__active,
 .agent-builder__form .provider-manager__submit {
@@ -2054,6 +2055,44 @@ button {
   border: 1px solid var(--border-color, rgba(128, 128, 128, .25));
   border-radius: 12px;
 }
+
+.agent-builder__fallbacks {
+  display: grid;
+  grid-column: 1 / -1;
+  gap: 10px;
+  min-width: 0;
+  margin: 0;
+  padding: 14px;
+  border: 1px solid var(--border-color, rgba(128, 128, 128, .25));
+  border-radius: 12px;
+}
+.agent-builder__fallbacks legend {
+  padding: 0 6px;
+  color: var(--text-secondary, inherit);
+  font-size: .9rem;
+}
+.agent-fallback-routes { display: grid; gap: 8px; }
+.agent-fallback-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+}
+.agent-fallback-row select,
+.agent-fallback-row input {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  padding: 9px 10px;
+  border: 1px solid var(--border-color, rgba(128, 128, 128, .25));
+  border-radius: 8px;
+  background: var(--surface-base, transparent);
+  color: inherit;
+  font: inherit;
+  font-size: .88rem;
+}
+.agent-builder__fallbacks .auth-note { margin: 0; }
+
 .agent-builder__permissions legend {
   padding: 0 6px;
   color: var(--text-secondary, inherit);
@@ -2134,7 +2173,8 @@ button {
 }
 @media (max-width: 640px) {
   .agent-builder__form,
-  .agent-builder__permissions {
+  .agent-builder__permissions,
+  .agent-fallback-row {
     grid-template-columns: minmax(0, 1fr);
   }
   .agent-card__top {

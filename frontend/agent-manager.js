@@ -7,6 +7,9 @@
 
   const authFetch = window.AuthFetch.authFetch;
   const connectionSelect = document.getElementById("agent-connection");
+  const fallbackRoutesWrap = document.getElementById("agent-fallback-routes");
+  const fallbackAddButton = document.getElementById("agent-fallback-add");
+  let availableConnections = [];
   const agentList = document.getElementById("agent-list");
   const saveButton = document.getElementById("agent-save-btn");
   const cancelButton = document.getElementById("agent-cancel-btn");
@@ -48,6 +51,7 @@
 
   function resetForm() {
     editingId = null;
+    renderFallbackRoutes([]);
     form.reset();
     fields.temperature.value = "0.7";
     fields.maxTokens.value = "2048";
@@ -56,6 +60,91 @@
     saveButton.textContent = t("settings.agents.create");
     cancelButton.hidden = true;
     setStatus(statusEl, "", "");
+  }
+
+  function readFallbackRoutes() {
+    if (!fallbackRoutesWrap) return [];
+    return Array.from(fallbackRoutesWrap.querySelectorAll(".agent-fallback-row"))
+      .map((row) => ({
+        connection_id: row.querySelector("select").value,
+        model_id: row.querySelector("input").value.trim(),
+      }))
+      .filter((route) => route.connection_id && route.model_id);
+  }
+
+  function updateFallbackOptions() {
+    if (!fallbackRoutesWrap) return;
+    const rows = Array.from(fallbackRoutesWrap.querySelectorAll(".agent-fallback-row"));
+    const selected = rows.map((row) => row.querySelector("select").value);
+    rows.forEach((row, index) => {
+      const select = row.querySelector("select");
+      const selectedElsewhere = new Set([
+        connectionSelect.value,
+        ...selected.filter((value, otherIndex) => otherIndex !== index),
+      ]);
+      Array.from(select.options).forEach((option) => {
+        option.disabled = selectedElsewhere.has(option.value) && option.value !== select.value;
+      });
+    });
+    if (fallbackAddButton) {
+      fallbackAddButton.disabled = rows.length >= 3 ||
+        availableConnections.filter((item) => item.id !== connectionSelect.value).length <= rows.length;
+    }
+  }
+
+  function addFallbackRoute(route) {
+    if (!fallbackRoutesWrap || fallbackRoutesWrap.children.length >= 3) return;
+    const row = document.createElement("div");
+    row.className = "agent-fallback-row";
+
+    const connection = document.createElement("select");
+    connection.setAttribute("aria-label", "Fallback provider ulanishi");
+    availableConnections
+      .filter((item) => item.id !== connectionSelect.value)
+      .forEach((item) => {
+        const option = document.createElement("option");
+        option.value = item.id;
+        option.textContent = item.display_name + " · " + item.provider_name;
+        connection.appendChild(option);
+      });
+    if (route && route.connection_id &&
+        Array.from(connection.options).some((option) => option.value === route.connection_id)) {
+      connection.value = route.connection_id;
+    }
+
+    const model = document.createElement("input");
+    model.type = "text";
+    model.maxLength = 160;
+    model.required = true;
+    model.placeholder = "Fallback model ID";
+    model.setAttribute("aria-label", "Fallback model ID");
+    model.value = route && route.model_id ? route.model_id : fields.model.value.trim();
+
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "btn btn--ghost btn--small";
+    remove.textContent = "Olib tashlash";
+    remove.setAttribute("aria-label", "Fallback yo'lini olib tashlash");
+    remove.addEventListener("click", () => {
+      row.remove();
+      updateFallbackOptions();
+    });
+
+    connection.addEventListener("change", updateFallbackOptions);
+    row.append(connection, model, remove);
+    fallbackRoutesWrap.appendChild(row);
+    updateFallbackOptions();
+  }
+
+  function renderFallbackRoutes(routes) {
+    if (!fallbackRoutesWrap) return;
+    fallbackRoutesWrap.replaceChildren();
+    (Array.isArray(routes) ? routes : []).slice(0, 3).forEach(addFallbackRoute);
+    updateFallbackOptions();
+  }
+
+  function refreshFallbackRoutes() {
+    renderFallbackRoutes(readFallbackRoutes());
   }
 
   function renderAgents(agents) {
@@ -82,7 +171,9 @@
       name.textContent = agent.name;
       const meta = document.createElement("span");
       meta.className = "agent-card__meta";
+      const fallbackCount = Array.isArray(agent.fallback_routes) ? agent.fallback_routes.length : 0;
       meta.textContent = agent.provider_name + " · " + agent.model_id +
+        (fallbackCount ? " · " + fallbackCount + " fallback" : "") +
         " · " + (agent.is_active ? t("settings.agents.active") : t("settings.agents.inactive"));
       identity.append(name, meta);
       top.appendChild(identity);
@@ -154,6 +245,7 @@
     const data = await response.json();
     connectionSelect.replaceChildren();
     const connections = Array.isArray(data.connections) ? data.connections : [];
+    availableConnections = connections;
     connections.forEach((connection) => {
       const option = document.createElement("option");
       option.value = connection.id;
@@ -162,6 +254,7 @@
     });
     if (connections.some((item) => item.id === previous)) connectionSelect.value = previous;
     saveButton.disabled = connections.length === 0;
+    refreshFallbackRoutes();
     if (!connections.length) {
       const option = document.createElement("option");
       option.value = "";
@@ -195,6 +288,7 @@
     fields.maxTokens.value = String(agent.max_tokens);
     fields.active.checked = Boolean(agent.is_active);
     connectionSelect.value = agent.provider_connection_id;
+    renderFallbackRoutes(agent.fallback_routes || []);
     permissionInputs.forEach((input) => {
       input.checked = (agent.permissions || []).includes(input.value);
     });
@@ -215,6 +309,7 @@
       system_prompt: fields.prompt.value.trim(),
       provider_connection_id: connectionSelect.value,
       model_id: fields.model.value.trim(),
+      fallback_routes: readFallbackRoutes(),
       temperature: Number(fields.temperature.value),
       max_tokens: Number(fields.maxTokens.value),
       permissions: selectedPermissions(),
@@ -274,7 +369,9 @@
         const total = data.usage && data.usage.total_tokens;
         setStatus(
           runStatus,
-          data.provider + " · " + data.model + (total ? " · " + total + " tokens" : ""),
+          data.provider + " · " + data.model +
+            (data.route_attempts > 1 ? " · fallback ishlatildi" : "") +
+            (total ? " · " + total + " tokens" : ""),
           "success"
         );
       } catch (error) {
@@ -310,6 +407,10 @@
     }
   });
 
+  connectionSelect.addEventListener("change", refreshFallbackRoutes);
+  if (fallbackAddButton) {
+    fallbackAddButton.addEventListener("click", () => addFallbackRoute());
+  }
   cancelButton.addEventListener("click", resetForm);
   refreshButton.addEventListener("click", async () => {
     try {

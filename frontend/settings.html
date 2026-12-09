@@ -272,6 +272,12 @@
               <span data-i18n="settings.agents.model">Model ID</span>
               <input id="agent-model" type="text" maxlength="160" required placeholder="gpt-4.1-mini" />
             </label>
+            <fieldset class="agent-builder__fallbacks">
+              <legend>Fallback provider yo'llari (ixtiyoriy, 3 tagacha)</legend>
+              <div id="agent-fallback-routes" class="agent-fallback-routes"></div>
+              <button type="button" class="btn btn--ghost btn--small" id="agent-fallback-add">+ Fallback qo'shish</button>
+              <p class="auth-note">Asosiy provider vaqtincha ishlamasa, faqat shu yerda tanlangan sizning ulanishlaringiz sinab ko'riladi.</p>
+            </fieldset>
             <label class="provider-manager__field">
               <span data-i18n="settings.agents.temperature">Temperature (0–2)</span>
               <input id="agent-temperature" type="number" min="0" max="2" step="0.1" value="0.7" required />
@@ -335,7 +341,7 @@
 
   <script src="auth-fetch.js?v=13"></script>
   <script src="provider-manager.js?v=1"></script>
-  <script src="agent-manager.js?v=1"></script>
+  <script src="agent-manager.js?v=2"></script>
   <script src="ascii-bg.js?v=11"></script>
   <script src="theme.js?v=11"></script>
   <script>

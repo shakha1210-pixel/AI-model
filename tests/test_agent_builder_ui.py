@@ -7,7 +7,7 @@ def test_agent_builder_ui_is_wired_to_authenticated_api():
 
     assert 'id="agent-form"' in html
     assert 'id="agent-list"' in html
-    assert 'src="agent-manager.js?v=1"' in html
+    assert 'src="agent-manager.js?v=2"' in html
     assert '"/api/workspace/agents"' in script
     assert '"/api/workspace/connections"' in script
     assert "localStorage" not in script
