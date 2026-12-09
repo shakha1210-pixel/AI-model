@@ -1092,10 +1092,17 @@ function saveLocalPrompts(prompts) {
   localStorage.setItem(PROMPT_STORAGE_KEY, JSON.stringify(prompts));
 }
 
+async function promptFetch(path, options = {}) {
+  const request = { ...options };
+  request.headers = authHeaders(request.headers, request.method);
+  request.credentials = "same-origin";
+  return fetch(path, request);
+}
+
 async function loadPrompts() {
   if (!promptListEl) return;
   try {
-    const response = await authFetch("/prompts");
+    const response = await promptFetch("/prompts");
     if (response.ok) {
       const data = await response.json();
       promptsUseLocalStorage = false;
@@ -1198,7 +1205,7 @@ async function mutatePrompt(promptId, changes) {
     return;
   }
   try {
-    const response = await authFetch(`/prompts/${encodeURIComponent(promptId)}`, {
+    const response = await promptFetch(`/prompts/${encodeURIComponent(promptId)}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(changes),
@@ -1219,7 +1226,7 @@ async function removePrompt(promptId) {
     return;
   }
   try {
-    const response = await authFetch(`/prompts/${encodeURIComponent(promptId)}`, { method: "DELETE" });
+    const response = await promptFetch(`/prompts/${encodeURIComponent(promptId)}`, { method: "DELETE" });
     if (!response.ok) throw new Error("Promptni o'chirib bo'lmadi.");
     cachedPrompts = cachedPrompts.filter((p) => p.id !== promptId);
     renderPrompts();
@@ -1251,7 +1258,7 @@ promptFormEl?.addEventListener("submit", async (event) => {
       saveLocalPrompts(cachedPrompts);
     } else {
       const url = editingPromptId ? `/prompts/${encodeURIComponent(editingPromptId)}` : "/prompts";
-      const response = await authFetch(url, {
+      const response = await promptFetch(url, {
         method: editingPromptId ? "PATCH" : "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
