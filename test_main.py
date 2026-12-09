@@ -765,19 +765,21 @@ def test_collab_generate_image_returns_url(monkeypatch):
 # GOOGLE DOCS TOOL TESTLARI
 # ---------------------------------------------------------------------------
 
-def test_google_docs_dispatch_unknown_tool():
+def test_google_docs_dispatch_unknown_tool(monkeypatch):
     import asyncio
 
     import google_docs_tool
+    monkeypatch.setattr(google_docs_tool, "ENABLE_AUTH", False)
 
     result = asyncio.run(google_docs_tool.dispatch("google_docs_delete_everything", {}, session_id="s1"))
     assert "Noma'lum" in result["error"]
 
 
-def test_google_docs_read_requires_connection():
+def test_google_docs_read_requires_connection(monkeypatch):
     import asyncio
 
     import google_docs_tool
+    monkeypatch.setattr(google_docs_tool, "ENABLE_AUTH", False)
 
     result = asyncio.run(
         google_docs_tool.dispatch("google_docs_read", {"document_id": "abc"}, session_id="hech-qachon-ulanmagan")
@@ -1061,12 +1063,15 @@ def test_google_docs_oauth_uses_random_one_time_state(monkeypatch):
     from fastapi import HTTPException
     import google_docs_tool
 
+    monkeypatch.setattr(google_docs_tool, "ENABLE_AUTH", False)
     monkeypatch.setattr(google_docs_tool, "GOOGLE_CLIENT_ID", "test-client")
     response = google_docs_tool.google_docs_connect("session-private-123")
-    state = parse_qs(urlparse(response.headers["location"]).query)["state"][0]
+    state = parse_qs(urlparse(response["authorization_url"]).query)["state"][0]
     assert state != "session-private-123"
     import ephemeral_state
-    assert ephemeral_state.get(f"google:docs-state:{state}") == "session-private-123"
+    import json
+    stored = json.loads(ephemeral_state.get(f"google:docs-state:{state}"))
+    assert stored == {"session_id": "session-private-123", "user_id": None}
 
     try:
         asyncio.run(google_docs_tool.google_docs_callback(code="fake-code", state="forged-state"))

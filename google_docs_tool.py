@@ -21,15 +21,27 @@ shifrlangan holda saqlanadi.
 """
 
 import datetime
+import json
 import os
 import secrets
 from urllib.parse import urlencode
 
 import httpx
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.exc import SQLAlchemyError
 
 from database import GoogleDocsCredential, SessionLocal
+
+ENABLE_AUTH = os.getenv("ENABLE_AUTH", "false").lower() == "true"
+if ENABLE_AUTH:
+    from auth import get_current_user
+    from database import get_session_owner
+
+    def _current_user(user=Depends(get_current_user)):
+        return user
+else:
+    def _current_user():
+        return None
 from workspace.credentials.encryption import CredentialEncryptionError, decrypt_secret, encrypt_secret
 from ephemeral_state import StateStoreUnavailable
 import ephemeral_state
@@ -165,13 +177,27 @@ def is_connected(session_id: str) -> bool:
     return True
 
 
-@router.get("/google-docs/connect/{session_id}")
-def google_docs_connect(session_id: str) -> RedirectResponse:
+def _assert_session_owner(session_id: str, user) -> None:
+    """Authenticated Google Docs operations must target an existing owned chat."""
+    if not ENABLE_AUTH:
+        return
+    owner_id = get_session_owner(session_id)
+    if user is None or owner_id is None or owner_id != user.id:
+        raise HTTPException(status_code=403, detail="Bu sessiyaga Google Docs ulash huquqingiz yo'q.")
+
+
+@router.post("/google-docs/connect/{session_id}")
+def google_docs_connect(session_id: str, user=Depends(_current_user)) -> dict:
+    _assert_session_owner(session_id, user)
     if not GOOGLE_CLIENT_ID:
         raise HTTPException(status_code=500, detail="GOOGLE_CLIENT_ID sozlanmagan. .env faylini to'ldiring.")
     state = secrets.token_urlsafe(32)
+    state_payload = json.dumps({
+        "session_id": session_id,
+        "user_id": user.id if ENABLE_AUTH else None,
+    })
     try:
-        ephemeral_state.put(f"google:docs-state:{state}", session_id, _OAUTH_STATE_TTL_SECONDS)
+        ephemeral_state.put(f"google:docs-state:{state}", state_payload, _OAUTH_STATE_TTL_SECONDS)
     except StateStoreUnavailable as exc:
         raise HTTPException(status_code=503, detail="Google Docs ulash xizmati vaqtincha mavjud emas.") from exc
     params = {
@@ -183,26 +209,50 @@ def google_docs_connect(session_id: str) -> RedirectResponse:
         "prompt": "consent",
         "state": state,
     }
-    return RedirectResponse(f"{GOOGLE_AUTH_URL}?{urlencode(params)}")
+    return {"authorization_url": f"{GOOGLE_AUTH_URL}?{urlencode(params)}"}
 
 
 @router.get("/google-docs/status/{session_id}")
-def google_docs_status(session_id: str) -> dict:
+def google_docs_status(session_id: str, user=Depends(_current_user)) -> dict:
+    _assert_session_owner(session_id, user)
     return {"connected": is_connected(session_id)}
+
+
+@router.delete("/google-docs/connection/{session_id}")
+def google_docs_disconnect(session_id: str, user=Depends(_current_user)) -> dict:
+    _assert_session_owner(session_id, user)
+    with SessionLocal() as db:
+        row = db.get(GoogleDocsCredential, session_id)
+        if row is not None:
+            db.delete(row)
+            db.commit()
+    return {"status": "ok"}
 
 
 @router.get("/google-docs/callback")
 async def google_docs_callback(code: str | None = None, state: str | None = None, error: str | None = None):
-    """Google foydalanuvchini shu manzilga qaytaradi (?code=...&state=random_state)."""
+    """Google callback verifies the one-time state and original session owner."""
     if error or not code or not state:
         raise HTTPException(status_code=400, detail="Google Docs ulash bekor qilindi yoki noto'g'ri so'rov.")
 
     try:
-        session_id = ephemeral_state.consume(f"google:docs-state:{state}")
+        raw_state = ephemeral_state.consume(f"google:docs-state:{state}")
     except StateStoreUnavailable as exc:
         raise HTTPException(status_code=503, detail="Google Docs ulash xizmati vaqtincha mavjud emas.") from exc
-    if session_id is None:
+    if raw_state is None:
         raise HTTPException(status_code=400, detail="OAuth state yaroqsiz yoki muddati o'tgan.")
+    try:
+        state_data = json.loads(raw_state)
+        session_id = state_data["session_id"]
+        state_user_id = state_data.get("user_id")
+    except (TypeError, ValueError, KeyError):
+        raise HTTPException(status_code=400, detail="OAuth state formati noto'g'ri.") from None
+    if ENABLE_AUTH:
+        owner_id = get_session_owner(session_id)
+        if not state_user_id or owner_id is None or owner_id != state_user_id:
+            raise HTTPException(status_code=403, detail="Google Docs ulash boshlangan sessiya egasi o'zgargan yoki sessiya mavjud emas.")
+    elif state_user_id is not None:
+        raise HTTPException(status_code=400, detail="OAuth state noto'g'ri.")
 
     async with httpx.AsyncClient(timeout=20) as client:
         token_response = await client.post(
@@ -322,6 +372,10 @@ _HANDLERS = {
 
 
 async def dispatch(name: str, tool_input: dict, session_id: str) -> dict:
+    if ENABLE_AUTH:
+        owner_id = get_session_owner(session_id)
+        if owner_id is None:
+            return {"error": "Google Docs faqat autentifikatsiyadan o'tgan foydalanuvchining mavjud sessiyasida ishlaydi."}
     handler = _HANDLERS.get(name)
     if not handler:
         return {"error": f"Noma'lum Google Docs tool: {name}"}
