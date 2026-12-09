@@ -7,6 +7,7 @@ from workspace.routing.fallback import (
     MemoryCooldownStore,
     generate_with_fallback,
 )
+from workspace.routing.health import MemoryHealthStore
 
 
 def _result(provider: str) -> GenerationResult:
@@ -51,14 +52,10 @@ async def test_cooldown_is_tenant_scoped_and_skips_only_matching_tenant_route():
 
 @pytest.mark.asyncio
 async def test_success_clears_previous_cooldown():
-    store = MemoryCooldownStore()
     route = FallbackCandidate("connection-a", "model-a")
-    await store.set("tenant-1", route, 30)
 
     class ProbeCooldownStore(MemoryCooldownStore):
         async def remaining(self, user_id, candidate):
-            # Simulate a scheduled half-cooldown health probe that is allowed
-            # to test the route before the full cooldown expires.
             return 0
 
     probe_store = ProbeCooldownStore()
@@ -111,3 +108,51 @@ async def test_all_cooling_routes_return_no_provider_error():
         )
     assert raised.value.last_error is None
     assert raised.value.attempts == 0
+
+
+@pytest.mark.asyncio
+async def test_adaptive_routing_keeps_primary_and_ranks_healthy_fallback_first():
+    health = MemoryHealthStore()
+    primary = FallbackCandidate("primary", "model-p")
+    unreliable = FallbackCandidate("fallback-a", "model-a")
+    reliable = FallbackCandidate("fallback-b", "model-b")
+
+    for _ in range(8):
+        await health.record("tenant-1", unreliable, success=False, latency_ms=100)
+        await health.record("tenant-1", reliable, success=True, latency_ms=200)
+
+    seen = []
+
+    async def dispatch(route):
+        seen.append(route.connection_id)
+        if route.connection_id == "primary":
+            raise ProviderAdapterError(
+                "temporarily unavailable", provider="primary", status_code=503, retryable=True
+            )
+        return _result(route.connection_id)
+
+    result, _ = await generate_with_fallback(
+        user_id="tenant-1",
+        candidates=[primary, unreliable, reliable],
+        dispatch=dispatch,
+        cooldown_store=MemoryCooldownStore(),
+        health_store=health,
+    )
+
+    assert result.provider == "fallback-b"
+    assert seen == ["primary", "fallback-b"]
+
+
+@pytest.mark.asyncio
+async def test_adaptive_routing_does_not_use_another_tenants_health():
+    health = MemoryHealthStore()
+    primary = FallbackCandidate("primary", "model-p")
+    first = FallbackCandidate("fallback-a", "model-a")
+    second = FallbackCandidate("fallback-b", "model-b")
+    for _ in range(10):
+        await health.record("tenant-other", first, success=False, latency_ms=10)
+        await health.record("tenant-other", second, success=True, latency_ms=10)
+
+    from workspace.routing.fallback import order_fallback_candidates
+    ordered = await order_fallback_candidates("tenant-current", [primary, first, second], health)
+    assert ordered == [primary, first, second]

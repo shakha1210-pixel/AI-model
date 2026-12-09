@@ -1,8 +1,7 @@
 """Tenant-scoped provider health telemetry.
 
 Stores aggregate success/failure counts and latency only. Never stores prompts,
-responses, API keys, or upstream error bodies. Telemetry is best-effort and
-must never interrupt a generation request.
+responses, API keys, or upstream error bodies. Telemetry is best-effort.
 """
 from __future__ import annotations
 
@@ -54,6 +53,10 @@ class HealthStore(Protocol):
         self, user_id: str, candidate: FallbackCandidate, *,
         success: bool, latency_ms: float,
     ) -> None: ...
+
+    async def get(
+        self, user_id: str, candidate: FallbackCandidate,
+    ) -> ProviderHealth: ...
 
 
 def _key(user_id: str, candidate: FallbackCandidate) -> str:
@@ -109,6 +112,17 @@ class RedisHealthStore:
         pipe.hset(key, "last_updated", repr(time.time()))
         pipe.expire(key, HEALTH_TTL_SECONDS)
         await pipe.execute()
+
+    async def get(
+        self, user_id: str, candidate: FallbackCandidate,
+    ) -> ProviderHealth:
+        values = await self._client.hgetall(_key(user_id, candidate))
+        return ProviderHealth(
+            successes=int(values.get("successes", 0)),
+            failures=int(values.get("failures", 0)),
+            total_latency_ms=float(values.get("total_latency_ms", 0.0)),
+            last_updated=float(values.get("last_updated", 0.0)),
+        )
 
 
 _store: HealthStore | None = None

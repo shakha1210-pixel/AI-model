@@ -1,9 +1,4 @@
-"""Tenant-scoped provider fallback with bounded, shared cooldown state.
-
-The control-flow follows FreeLLMAPI's shared fallback-loop pattern, adapted to
-Apeiron's explicit per-agent routes and per-user provider credentials. It never
-discovers or borrows another user's provider keys.
-"""
+"""Tenant-scoped provider fallback with adaptive fallback ordering."""
 from __future__ import annotations
 
 import asyncio
@@ -15,7 +10,7 @@ from dataclasses import dataclass
 from typing import Awaitable, Callable, Protocol, TypeVar
 
 from workspace.adapters.base import GenerationResult, ProviderAdapterError
-from workspace.routing.health import HealthStore, get_health_store
+from workspace.routing.health import HealthStore, ProviderHealth, get_health_store
 
 T = TypeVar("T", bound=GenerationResult)
 MAX_FALLBACK_ROUTES = 3
@@ -82,7 +77,10 @@ class RedisCooldownStore:
 
     def __init__(self, redis_url: str) -> None:
         from redis.asyncio import Redis
-        self._client = Redis.from_url(redis_url, decode_responses=True, socket_connect_timeout=2, socket_timeout=2)
+        self._client = Redis.from_url(
+            redis_url, decode_responses=True,
+            socket_connect_timeout=2, socket_timeout=2,
+        )
 
     async def remaining(self, user_id: str, candidate: FallbackCandidate) -> int:
         try:
@@ -139,6 +137,41 @@ def _default_cooldown(error: ProviderAdapterError) -> int:
     return 5
 
 
+def _health_score(health: ProviderHealth) -> float:
+    """Smoothed reliability score with a bounded latency penalty.
+
+    A Beta(2, 2) prior prevents one lucky request from dominating routing.
+    The latency penalty is capped so a slow but reliable provider remains
+    preferable to a fast provider with a poor success history.
+    """
+    rate = (health.successes + 2) / (health.attempts + 4)
+    latency = health.average_latency_ms or 0.0
+    latency_penalty = min(max(latency, 0.0) / 60_000.0, 0.20)
+    return rate - latency_penalty
+
+
+async def order_fallback_candidates(
+    user_id: str,
+    candidates: list[FallbackCandidate],
+    health_store: HealthStore,
+) -> list[FallbackCandidate]:
+    """Keep the user's primary route fixed; rank only configured fallbacks."""
+    if len(candidates) < 3:
+        return candidates
+    primary, fallbacks = candidates[0], candidates[1:]
+    scored: list[tuple[float, int, FallbackCandidate]] = []
+    for index, candidate in enumerate(fallbacks):
+        try:
+            health = await health_store.get(user_id, candidate)
+            score = _health_score(health)
+        except Exception:
+            # Missing/unavailable telemetry must preserve user-configured order.
+            return candidates
+        scored.append((score, index, candidate))
+    scored.sort(key=lambda item: (-item[0], item[1]))
+    return [primary, *(item[2] for item in scored)]
+
+
 class FallbackRoutingError(RuntimeError):
     def __init__(
         self, message: str, *,
@@ -172,6 +205,11 @@ async def generate_with_fallback(
             health = get_health_store()
         except Exception:
             health = None
+
+    # The primary route always retains the user's explicit priority. Only
+    # secondary routes are adaptively ranked using this tenant's own history.
+    if health is not None:
+        candidates = await order_fallback_candidates(user_id, candidates, health)
 
     last_error: ProviderAdapterError | None = None
     attempted = 0
