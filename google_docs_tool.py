@@ -252,7 +252,7 @@ async def google_docs_callback(code: str | None = None, state: str | None = None
         if not state_user_id or owner_id is None or owner_id != state_user_id:
             raise HTTPException(status_code=403, detail="Google Docs ulash boshlangan sessiya egasi o'zgargan yoki sessiya mavjud emas.")
     elif state_user_id is not None:
-        raise HTTPException(status_code=400, detail="OAuth state noto'g'ri.");
+        raise HTTPException(status_code=400, detail="OAuth state noto'g'ri.")
 
     async with httpx.AsyncClient(timeout=20) as client:
         token_response = await client.post(
