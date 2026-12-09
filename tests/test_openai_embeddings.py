@@ -86,3 +86,16 @@ async def test_embeddings_rejects_empty_input_before_network_access():
     )
     with pytest.raises(ProviderAdapterError, match="non-empty text"):
         await adapter.embed(EmbeddingRequest(model="embed-test", inputs=[" "]), api_key="test-key")
+
+@pytest.mark.asyncio
+async def test_openai_compatible_embeddings_reject_gemini_task_type():
+    adapter = OpenAICompatibleAdapter(
+        transport=httpx.MockTransport(lambda request: pytest.fail("network must not be called"))
+    )
+    with pytest.raises(ProviderAdapterError, match="Task types are not supported"):
+        await adapter.embed(
+            EmbeddingRequest(
+                model="embed-test", inputs=["hello"], task_type="RETRIEVAL_QUERY"
+            ),
+            api_key="test-key",
+        )

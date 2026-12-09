@@ -3,7 +3,7 @@ import json
 import httpx
 import pytest
 
-from workspace.adapters.base import GenerationRequest, ModelMessage, ProviderAdapterError
+from workspace.adapters.base import EmbeddingRequest, GenerationRequest, ModelMessage, ProviderAdapterError
 from workspace.adapters.google import GoogleGeminiAdapter
 
 
@@ -144,3 +144,114 @@ async def test_google_429_honors_retry_after_header():
 
     assert raised.value.retry_after_seconds == 23
     assert raised.value.retryable is True
+
+@pytest.mark.asyncio
+async def test_native_gemini_embeddings_batch_payload_and_usage():
+    captured = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["url"] = str(request.url)
+        captured["headers"] = request.headers
+        captured["payload"] = json.loads(request.content)
+        return httpx.Response(200, json={
+            "embeddings": [
+                {"values": [0.1, 0.2, 0.3]},
+                {"values": [0.4, 0.5, 0.6]},
+            ],
+            "usageMetadata": {"promptTokenCount": 9, "totalTokenCount": 9},
+        })
+
+    adapter = GoogleGeminiAdapter(transport=httpx.MockTransport(handler))
+    result = await adapter.embed(
+        EmbeddingRequest(
+            model="models/gemini-embedding-001",
+            inputs=["first", "second"],
+            dimensions=3,
+            task_type="RETRIEVAL_DOCUMENT",
+        ),
+        api_key="native-gemini-key",
+    )
+
+    assert captured["url"] == (
+        "https://generativelanguage.googleapis.com/v1beta/models/"
+        "gemini-embedding-001:batchEmbedContents"
+    )
+    assert captured["headers"]["x-goog-api-key"] == "native-gemini-key"
+    assert "native-gemini-key" not in captured["url"]
+    assert captured["payload"] == {
+        "requests": [
+            {
+                "model": "models/gemini-embedding-001",
+                "content": {"parts": [{"text": "first"}]},
+                "taskType": "RETRIEVAL_DOCUMENT",
+                "outputDimensionality": 3,
+            },
+            {
+                "model": "models/gemini-embedding-001",
+                "content": {"parts": [{"text": "second"}]},
+                "taskType": "RETRIEVAL_DOCUMENT",
+                "outputDimensionality": 3,
+            },
+        ]
+    }
+    assert result.embeddings == [[0.1, 0.2, 0.3], [0.4, 0.5, 0.6]]
+    assert result.usage.input_tokens == 9
+    assert result.usage.total_tokens == 9
+    assert result.provider == "google"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("embeddings", [
+    [{"values": [0.1]}],
+    [{"values": [0.1]}, {"values": [0.2, 0.3]}],
+    [{"values": [float("nan")]}, {"values": [0.2]}],
+    [{"values": []}, {"values": [0.2]}],
+])
+async def test_native_gemini_embeddings_reject_malformed_vectors(embeddings):
+    adapter = GoogleGeminiAdapter(
+        transport=httpx.MockTransport(
+            lambda request: httpx.Response(
+                200,
+                content=json.dumps({"embeddings": embeddings}, allow_nan=True),
+                headers={"content-type": "application/json"},
+            )
+        )
+    )
+    with pytest.raises(ProviderAdapterError):
+        await adapter.embed(
+            EmbeddingRequest(model="gemini-embedding-001", inputs=["a", "b"]),
+            api_key="test-key",
+        )
+
+
+@pytest.mark.asyncio
+async def test_native_gemini_embeddings_rejects_unsupported_task_type_before_request():
+    adapter = GoogleGeminiAdapter(
+        transport=httpx.MockTransport(lambda request: pytest.fail("network must not be called"))
+    )
+    with pytest.raises(ProviderAdapterError, match="task type is unsupported"):
+        await adapter.embed(
+            EmbeddingRequest(
+                model="gemini-embedding-001",
+                inputs=["hello"],
+                task_type="UNSUPPORTED",
+            ),
+            api_key="test-key",
+        )
+
+
+@pytest.mark.asyncio
+async def test_native_gemini_embedding_http_error_sanitizes_api_key():
+    secret = "private-gemini-key"
+    adapter = GoogleGeminiAdapter(
+        transport=httpx.MockTransport(
+            lambda request: httpx.Response(429, json={"error": {"message": secret}})
+        )
+    )
+    with pytest.raises(ProviderAdapterError) as raised:
+        await adapter.embed(
+            EmbeddingRequest(model="gemini-embedding-001", inputs=["hello"]),
+            api_key=secret,
+        )
+    assert raised.value.status_code == 429
+    assert secret not in str(raised.value)

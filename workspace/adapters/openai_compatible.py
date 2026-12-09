@@ -284,6 +284,11 @@ class OpenAICompatibleAdapter:
     async def embed(self, request: EmbeddingRequest, *, api_key: str,
                     base_url: str | None = None) -> EmbeddingResult:
         """Create vectors through an OpenAI-compatible /embeddings endpoint."""
+        if request.task_type is not None:
+            raise ProviderAdapterError(
+                "Task types are not supported by this OpenAI-compatible embeddings adapter",
+                provider=self.provider_id,
+            )
         if not request.inputs or any(not isinstance(x, str) or not x.strip() for x in request.inputs):
             raise ProviderAdapterError("Embedding input must contain non-empty text", provider=self.provider_id)
         url = self._embeddings_endpoint(base_url)

@@ -78,6 +78,12 @@ async def create_embeddings(
         except ProviderEndpointError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from None
 
+    if payload.task_type is not None and connection.provider_id != "google":
+        raise HTTPException(
+            status_code=422,
+            detail="task_type is currently supported only by Google Gemini embeddings",
+        )
+
     adapter = get_provider_adapter(connection.provider_id)
     embed = getattr(adapter, "embed", None)
     if embed is None:

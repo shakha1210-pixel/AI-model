@@ -6,6 +6,7 @@ so it does not become part of request URLs or ordinary access logs.
 from __future__ import annotations
 
 import json
+import math
 from collections.abc import AsyncIterator
 from typing import Any
 from urllib.parse import quote, urlsplit
