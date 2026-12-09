@@ -2168,3 +2168,22 @@ button {
   font: inherit;
   font-size: .9rem;
 }
+
+
+/* Session search and management actions */
+.history-panel__tools { display: flex; gap: 6px; margin: 0 0 10px; }
+.history-panel__tools input {
+  flex: 1; min-width: 0; padding: 8px 10px; border: 1px solid var(--border);
+  border-radius: 8px; background: var(--surface-1); color: var(--text); font: inherit; font-size: 12px;
+}
+.session-archive-toggle {
+  border: 1px solid var(--border); border-radius: 8px; padding: 6px 9px;
+  background: var(--surface-2); color: var(--text-muted); font: inherit; font-size: 11px; cursor: pointer;
+}
+.session-item__actions { display: flex; align-items: center; gap: 1px; }
+.session-item__action {
+  border: 0; background: transparent; color: var(--text-faint); border-radius: 5px;
+  padding: 5px 4px; font: inherit; font-size: 12px; cursor: pointer;
+}
+.session-item__action:hover { background: var(--surface-3); color: var(--text); }
+.session-item__del { font-size: 16px; line-height: 1; }
