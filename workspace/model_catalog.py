@@ -9,6 +9,11 @@ import httpx
 
 from workspace.providers import get_provider
 
+# Bound catalog synchronization even if an upstream repeats or misreports
+# page tokens. At 100 models/page this permits up to 2,000 catalog entries.
+GOOGLE_MODELS_PAGE_SIZE = 100
+GOOGLE_MODELS_MAX_PAGES = 20
+
 
 class ModelCatalogError(RuntimeError):
     """A safe provider-neutral model catalog error."""
@@ -141,40 +146,53 @@ async def list_provider_models(
 
     style, url = _endpoint(provider_id, base_url)
     headers = _headers(provider_id, api_key)
-    if style == "google":
-        url += "?pageSize=100"
 
     try:
         async with httpx.AsyncClient(
             timeout=timeout, transport=transport
         ) as client:
+            if style == "google":
+                # Gemini uses pageToken, not offset pagination. Aggregate each
+                # page before normalization so duplicates across pages collapse.
+                all_models: list[Any] = []
+                page_token: str | None = None
+                seen_tokens: set[str] = set()
+
+                for page_number in range(GOOGLE_MODELS_MAX_PAGES):
+                    params: dict[str, str | int] = {
+                        "pageSize": GOOGLE_MODELS_PAGE_SIZE,
+                    }
+                    if page_token is not None:
+                        params["pageToken"] = page_token
+                    response = await client.get(url, headers=headers, params=params)
+                    _raise_catalog_status(response, provider_id)
+                    data = _decode_catalog_response(response, provider_id)
+                    page_models = data.get("models", [])
+                    if isinstance(page_models, list):
+                        all_models.extend(page_models)
+
+                    next_token = data.get("nextPageToken")
+                    if next_token is None or next_token == "":
+                        return _normalize(provider_id, {"models": all_models})
+                    if not isinstance(next_token, str) or next_token in seen_tokens:
+                        raise ModelCatalogError(
+                            "Provider returned an invalid model catalog pagination token",
+                            provider=provider_id,
+                        )
+                    seen_tokens.add(next_token)
+                    page_token = next_token
+
+                # Never return a silently truncated catalog when the safety
+                # ceiling is reached; callers can retry or use manual IDs.
+                raise ModelCatalogError(
+                    "Provider model catalog exceeds the pagination safety limit",
+                    provider=provider_id,
+                    retryable=False,
+                )
+
             response = await client.get(url, headers=headers)
-        try:
-            response.raise_for_status()
-        except httpx.HTTPStatusError as exc:
-            status = exc.response.status_code
-            if status == 404:
-                raise ModelCatalogUnsupported(
-                    "This provider does not expose a model catalog; enter a model ID manually."
-                ) from None
-            raise ModelCatalogError(
-                f"Provider model request failed (HTTP {status})",
-                provider=provider_id,
-                status_code=status,
-                retryable=status in {408, 409, 425, 429} or status >= 500,
-            ) from None
-        try:
-            data = response.json()
-        except ValueError:
-            raise ModelCatalogError(
-                "Provider returned an invalid model catalog",
-                provider=provider_id,
-            ) from None
-        if not isinstance(data, dict):
-            raise ModelCatalogError(
-                "Provider returned an invalid model catalog",
-                provider=provider_id,
-            )
+        _raise_catalog_status(response, provider_id)
+        data = _decode_catalog_response(response, provider_id)
         return _normalize(provider_id, data)
     except (ModelCatalogError, ModelCatalogUnsupported):
         raise
@@ -190,3 +208,36 @@ async def list_provider_models(
             provider=provider_id,
             retryable=True,
         ) from None
+
+
+def _raise_catalog_status(response: httpx.Response, provider_id: str) -> None:
+    try:
+        response.raise_for_status()
+    except httpx.HTTPStatusError as exc:
+        status = exc.response.status_code
+        if status == 404:
+            raise ModelCatalogUnsupported(
+                "This provider does not expose a model catalog; enter a model ID manually."
+            ) from None
+        raise ModelCatalogError(
+            f"Provider model request failed (HTTP {status})",
+            provider=provider_id,
+            status_code=status,
+            retryable=status in {408, 409, 425, 429} or status >= 500,
+        ) from None
+
+
+def _decode_catalog_response(response: httpx.Response, provider_id: str) -> dict[str, Any]:
+    try:
+        data = response.json()
+    except ValueError:
+        raise ModelCatalogError(
+            "Provider returned an invalid model catalog",
+            provider=provider_id,
+        ) from None
+    if not isinstance(data, dict):
+        raise ModelCatalogError(
+            "Provider returned an invalid model catalog",
+            provider=provider_id,
+        )
+    return data
