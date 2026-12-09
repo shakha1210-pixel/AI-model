@@ -7,6 +7,7 @@ the API Manager before a base URL reaches this module.
 from __future__ import annotations
 
 import json
+import math
 import re
 from collections.abc import AsyncIterator
 from typing import Any
@@ -15,6 +16,8 @@ from urllib.parse import urlsplit
 import httpx
 
 from workspace.adapters.base import (
+    EmbeddingRequest,
+    EmbeddingResult,
     GenerationRequest,
     GenerationResult,
     ProviderAdapterError,
@@ -267,6 +270,77 @@ class OpenAICompatibleAdapter:
                 provider=self.provider_id,
                 retryable=True,
             ) from None
+
+
+    def _embeddings_endpoint(self, base_url: str | None) -> str:
+        root = (base_url or self.default_base_url or "").strip()
+        parsed = urlsplit(root)
+        if (parsed.scheme not in {"http", "https"} or not parsed.netloc
+            or parsed.username is not None or parsed.password is not None
+            or parsed.query or parsed.fragment):
+            raise ProviderAdapterError("The provider base URL is invalid", provider=self.provider_id)
+        return root.rstrip("/") + "/embeddings"
+
+    async def embed(self, request: EmbeddingRequest, *, api_key: str,
+                    base_url: str | None = None) -> EmbeddingResult:
+        """Create vectors through an OpenAI-compatible /embeddings endpoint."""
+        if not request.inputs or any(not isinstance(x, str) or not x.strip() for x in request.inputs):
+            raise ProviderAdapterError("Embedding input must contain non-empty text", provider=self.provider_id)
+        url = self._embeddings_endpoint(base_url)
+        payload: dict[str, Any] = {
+            "model": request.model, "input": request.inputs, "encoding_format": "float"
+        }
+        if request.dimensions is not None:
+            payload["dimensions"] = request.dimensions
+        try:
+            async with httpx.AsyncClient(timeout=self.timeout, transport=self._transport) as client:
+                response = await client.post(url, headers=self._headers(api_key), json=payload)
+            self._raise_for_status(response)
+            try:
+                data = response.json()
+            except ValueError:
+                raise ProviderAdapterError("Provider returned an invalid embeddings response", provider=self.provider_id) from None
+            if not isinstance(data, dict) or not isinstance(data.get("data"), list):
+                raise ProviderAdapterError("Provider returned an invalid embeddings response", provider=self.provider_id)
+            rows = data["data"]
+            if len(rows) != len(request.inputs):
+                raise ProviderAdapterError("Provider returned a different number of embeddings than requested", provider=self.provider_id)
+            indexed: list[tuple[int, list[float]]] = []
+            for fallback_index, row in enumerate(rows):
+                if not isinstance(row, dict):
+                    raise ProviderAdapterError("Provider returned a malformed embedding", provider=self.provider_id)
+                index, vector = row.get("index", fallback_index), row.get("embedding")
+                if (isinstance(index, bool) or not isinstance(index, int) or not isinstance(vector, list) or not vector
+                    or any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) for v in vector)):
+                    raise ProviderAdapterError("Provider returned a malformed embedding", provider=self.provider_id)
+                indexed.append((index, [float(v) for v in vector]))
+            indexed.sort(key=lambda pair: pair[0])
+            if [i for i, _ in indexed] != list(range(len(request.inputs))):
+                raise ProviderAdapterError("Provider returned invalid embedding indexes", provider=self.provider_id)
+            vectors = [v for _, v in indexed]
+            width = len(vectors[0])
+            if any(len(v) != width for v in vectors) or (request.dimensions is not None and width != request.dimensions):
+                raise ProviderAdapterError("Provider returned inconsistent embedding dimensions", provider=self.provider_id)
+            raw_usage = data.get("usage")
+            usage = None
+            if isinstance(raw_usage, dict):
+                prompt = raw_usage.get("prompt_tokens")
+                total = raw_usage.get("total_tokens")
+                prompt = prompt if isinstance(prompt, int) and not isinstance(prompt, bool) else None
+                total = total if isinstance(total, int) and not isinstance(total, bool) else None
+                if prompt is not None or total is not None:
+                    usage = Usage(input_tokens=prompt, total_tokens=total)
+            model = data.get("model")
+            return EmbeddingResult(
+                model=model if isinstance(model, str) else request.model,
+                provider=self.provider_id, embeddings=vectors, usage=usage,
+            )
+        except ProviderAdapterError:
+            raise
+        except httpx.TimeoutException:
+            raise ProviderAdapterError("Provider embeddings request timed out", provider=self.provider_id, retryable=True) from None
+        except httpx.RequestError:
+            raise ProviderAdapterError("Could not connect to the provider embeddings endpoint", provider=self.provider_id, retryable=True) from None
 
     async def stream(
         self,
