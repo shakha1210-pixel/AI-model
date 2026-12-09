@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from typing import Awaitable, Callable, Protocol, TypeVar
 
 from workspace.adapters.base import GenerationResult, ProviderAdapterError
+from workspace.routing.health import HealthStore, get_health_store
 
 T = TypeVar("T", bound=GenerationResult)
 MAX_FALLBACK_ROUTES = 3
@@ -93,8 +94,7 @@ class RedisCooldownStore:
     async def set(self, user_id: str, candidate: FallbackCandidate, seconds: int) -> None:
         try:
             await self._client.set(
-                _key(user_id, candidate),
-                "1",
+                _key(user_id, candidate), "1",
                 ex=max(1, min(int(seconds), MAX_COOLDOWN_SECONDS)),
             )
         except Exception as exc:
@@ -141,11 +141,8 @@ def _default_cooldown(error: ProviderAdapterError) -> int:
 
 class FallbackRoutingError(RuntimeError):
     def __init__(
-        self,
-        message: str,
-        *,
-        last_error: ProviderAdapterError | None,
-        attempts: int,
+        self, message: str, *,
+        last_error: ProviderAdapterError | None, attempts: int,
     ) -> None:
         super().__init__(message)
         self.last_error = last_error
@@ -158,6 +155,7 @@ async def generate_with_fallback(
     candidates: list[FallbackCandidate],
     dispatch: Callable[[FallbackCandidate], Awaitable[T]],
     cooldown_store: CooldownStore,
+    health_store: HealthStore | None = None,
 ) -> tuple[T, int]:
     """Try only explicitly configured tenant-owned routes, at most once each."""
     if not candidates:
@@ -168,6 +166,13 @@ async def generate_with_fallback(
     if len(connection_ids) != len(set(connection_ids)):
         raise ValueError("Provider fallback candidates must use unique connections")
 
+    health = health_store
+    if health is None:
+        try:
+            health = get_health_store()
+        except Exception:
+            health = None
+
     last_error: ProviderAdapterError | None = None
     attempted = 0
     cooling = 0
@@ -177,29 +182,37 @@ async def generate_with_fallback(
             cooling += 1
             continue
         attempted += 1
+        started = time.monotonic()
         try:
             result = await dispatch(candidate)
         except ProviderAdapterError as exc:
+            elapsed_ms = (time.monotonic() - started) * 1000
+            if health is not None:
+                try:
+                    await health.record(user_id, candidate, success=False, latency_ms=elapsed_ms)
+                except Exception:
+                    pass
             last_error = exc
             if not exc.retryable:
                 raise FallbackRoutingError(
                     "Provider rejected the request and is not eligible for automatic retry",
-                    last_error=exc,
-                    attempts=attempted,
+                    last_error=exc, attempts=attempted,
                 ) from None
             await cooldown_store.set(user_id, candidate, _default_cooldown(exc))
             continue
+        elapsed_ms = (time.monotonic() - started) * 1000
+        if health is not None:
+            try:
+                await health.record(user_id, candidate, success=True, latency_ms=elapsed_ms)
+            except Exception:
+                pass
         await cooldown_store.clear(user_id, candidate)
         return result, attempted
 
     if attempted == 0 and cooling == len(candidates):
         raise FallbackRoutingError(
-            "All configured provider routes are cooling down",
-            last_error=None,
-            attempts=0,
+            "All configured provider routes are cooling down", last_error=None, attempts=0,
         )
     raise FallbackRoutingError(
-        "All eligible provider routes failed",
-        last_error=last_error,
-        attempts=attempted,
+        "All eligible provider routes failed", last_error=last_error, attempts=attempted,
     )
