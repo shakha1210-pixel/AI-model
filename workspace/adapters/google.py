@@ -20,7 +20,7 @@ from workspace.adapters.base import (
     Usage,
 )
 from workspace.providers import get_provider
-from workspace.routing.retry import is_fallback_eligible_status
+from workspace.routing.retry import is_fallback_eligible_status, retry_delay_from_response
 
 
 class GoogleGeminiAdapter:
@@ -101,6 +101,13 @@ class GoogleGeminiAdapter:
             payload["generationConfig"] = generation_config
         return payload
 
+    @staticmethod
+    def _safe_error_body(response: httpx.Response) -> Any:
+        try:
+            return response.json()
+        except (ValueError, UnicodeDecodeError):
+            return None
+
     def _raise_for_status(self, response: httpx.Response) -> None:
         try:
             response.raise_for_status()
@@ -111,6 +118,10 @@ class GoogleGeminiAdapter:
                 provider=self.provider_id,
                 status_code=status,
                 retryable=is_fallback_eligible_status(status),
+                retry_after_seconds=retry_delay_from_response(
+                    exc.response.headers.get("retry-after"),
+                    self._safe_error_body(exc.response),
+                ),
             ) from None
 
     @staticmethod

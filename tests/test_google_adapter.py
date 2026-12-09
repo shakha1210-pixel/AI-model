@@ -128,3 +128,19 @@ async def test_invalid_base_url_is_rejected():
             api_key="test-key",
             base_url="file:///tmp",
         )
+
+
+@pytest.mark.asyncio
+async def test_google_429_honors_retry_after_header():
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            429, headers={"retry-after": "23"},
+            json={"error": {"message": "quota exhausted"}},
+        )
+
+    adapter = GoogleGeminiAdapter(transport=httpx.MockTransport(handler))
+    with pytest.raises(ProviderAdapterError) as raised:
+        await adapter.generate(_request(), api_key="test-key")
+
+    assert raised.value.retry_after_seconds == 23
+    assert raised.value.retryable is True
