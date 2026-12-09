@@ -166,6 +166,10 @@ if ENABLE_DATABASE:
         list_sessions,
         save_message,
         update_session_preferences,
+        create_prompt,
+        delete_prompt,
+        list_prompts,
+        update_prompt,
     )
 
     init_db()
@@ -1096,6 +1100,81 @@ class SessionUpdateRequest(BaseModel):
     title: str | None = Field(None, max_length=120)
     is_pinned: bool | None = None
     is_archived: bool | None = None
+
+
+class PromptCreateRequest(BaseModel):
+    title: str = Field(..., min_length=1, max_length=120)
+    content: str = Field(..., min_length=1, max_length=12000)
+    category: str = Field("Umumiy", min_length=1, max_length=60)
+
+
+class PromptUpdateRequest(BaseModel):
+    title: str | None = Field(None, min_length=1, max_length=120)
+    content: str | None = Field(None, min_length=1, max_length=12000)
+    category: str | None = Field(None, min_length=1, max_length=60)
+    is_favorite: bool | None = None
+
+
+def _require_prompt_owner(user_id: str | None) -> str:
+    if not ENABLE_DATABASE or not ENABLE_AUTH or not user_id:
+        raise HTTPException(
+            status_code=401,
+            detail="Promptlarni akkauntda saqlash uchun tizimga kiring va ma'lumotlar bazasini yoqing.",
+        )
+    return user_id
+
+
+@app.get("/prompts")
+async def prompts_endpoint(user_id: str | None = Depends(current_user_id)) -> dict:
+    owner_id = _require_prompt_owner(user_id)
+    return {"prompts": list_prompts(owner_id)}
+
+
+@app.post("/prompts")
+async def create_prompt_endpoint(
+    payload: PromptCreateRequest,
+    user_id: str | None = Depends(current_user_id),
+) -> dict:
+    owner_id = _require_prompt_owner(user_id)
+    title, content, category = payload.title.strip(), payload.content.strip(), payload.category.strip()
+    if not title or not content or not category:
+        raise HTTPException(status_code=400, detail="Sarlavha, prompt matni va kategoriya bo'sh bo'lmasligi kerak.")
+    try:
+        return create_prompt(owner_id, title, content, category)
+    except ValueError:
+        raise HTTPException(status_code=409, detail="Promptlar limiti (100 ta) to'ldi.")
+
+
+@app.patch("/prompts/{prompt_id}")
+async def update_prompt_endpoint(
+    prompt_id: str,
+    payload: PromptUpdateRequest,
+    user_id: str | None = Depends(current_user_id),
+) -> dict:
+    owner_id = _require_prompt_owner(user_id)
+    changes = {key: getattr(payload, key) for key in payload.model_fields_set}
+    for key in ("title", "content", "category"):
+        if key in changes and changes[key] is not None:
+            changes[key] = changes[key].strip()
+            if not changes[key]:
+                raise HTTPException(status_code=400, detail="Matn maydonlari bo'sh bo'lmasligi kerak.")
+    try:
+        return update_prompt(owner_id, prompt_id, changes)
+    except LookupError:
+        raise HTTPException(status_code=404, detail="Prompt topilmadi.")
+    except ValueError:
+        raise HTTPException(status_code=400, detail="O'zgartirish uchun maydon ko'rsating.")
+
+
+@app.delete("/prompts/{prompt_id}")
+async def delete_prompt_endpoint(
+    prompt_id: str,
+    user_id: str | None = Depends(current_user_id),
+) -> dict:
+    owner_id = _require_prompt_owner(user_id)
+    if not delete_prompt(owner_id, prompt_id):
+        raise HTTPException(status_code=404, detail="Prompt topilmadi.")
+    return {"status": "ok"}
 
 
 @app.patch("/sessions/{session_id}")
