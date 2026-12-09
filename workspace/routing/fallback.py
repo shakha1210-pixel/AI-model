@@ -253,7 +253,19 @@ async def generate_with_fallback(
                 await health.record(user_id, candidate, success=True, latency_ms=elapsed_ms)
             except Exception:
                 pass
-        await cooldown_store.clear(user_id, candidate)
+        rate_limit = result.rate_limit
+        exhausted_resets = []
+        if rate_limit is not None:
+            if rate_limit.requests_remaining == 0 and rate_limit.requests_reset_seconds is not None:
+                exhausted_resets.append(rate_limit.requests_reset_seconds)
+            if rate_limit.tokens_remaining == 0 and rate_limit.tokens_reset_seconds is not None:
+                exhausted_resets.append(rate_limit.tokens_reset_seconds)
+        if exhausted_resets:
+            # Honor only explicit upstream zero-remaining counters and reset values.
+            cooldown_seconds = min(MAX_COOLDOWN_SECONDS, max(1, math.ceil(max(exhausted_resets))))
+            await cooldown_store.set(user_id, candidate, cooldown_seconds)
+        else:
+            await cooldown_store.clear(user_id, candidate)
         if usage is not None:
             try:
                 await usage.record(user_id, candidate, result.usage)

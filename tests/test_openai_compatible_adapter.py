@@ -170,3 +170,33 @@ async def test_stream_normalizes_text_finish_and_done_events():
     assert "".join(event.text_delta for event in events) == "Hello"
     assert any(event.finish_reason == "stop" for event in events)
     assert events[-1].is_final is True
+
+
+
+@pytest.mark.asyncio
+async def test_openai_adapter_captures_explicit_rate_limit_headers():
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            headers={
+                "x-ratelimit-remaining-requests": "0",
+                "x-ratelimit-remaining-tokens": "1200",
+                "x-ratelimit-reset-requests": "1s",
+                "x-ratelimit-reset-tokens": "6m0s",
+            },
+            json={"choices": [{"message": {"content": "ok"}}]},
+        )
+
+    adapter = OpenAICompatibleAdapter(transport=httpx.MockTransport(handler))
+    result = await adapter.generate(_request(), api_key="test-key")
+
+    assert result.rate_limit.requests_remaining == 0
+    assert result.rate_limit.tokens_remaining == 1200
+    assert result.rate_limit.requests_reset_seconds == 1
+    assert result.rate_limit.tokens_reset_seconds == 360
+
+
+def test_rate_limit_reset_parser_rejects_unknown_formats():
+    assert OpenAICompatibleAdapter._reset_seconds("500ms") == 0.5
+    assert OpenAICompatibleAdapter._reset_seconds("1m30s") == 90
+    assert OpenAICompatibleAdapter._reset_seconds("unknown") is None

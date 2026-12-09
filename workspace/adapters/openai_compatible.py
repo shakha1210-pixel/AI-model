@@ -7,6 +7,7 @@ the API Manager before a base URL reaches this module.
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import AsyncIterator
 from typing import Any
 from urllib.parse import urlsplit
@@ -17,6 +18,7 @@ from workspace.adapters.base import (
     GenerationRequest,
     GenerationResult,
     ProviderAdapterError,
+    RateLimitInfo,
     StreamEvent,
     Usage,
 )
@@ -130,6 +132,44 @@ class OpenAICompatibleAdapter:
             ) from None
 
     @staticmethod
+    def _reset_seconds(value: str | None) -> float | None:
+        """Parse common provider duration headers without guessing missing values."""
+        if value is None:
+            return None
+        raw = value.strip().lower()
+        try:
+            numeric = float(raw)
+            return numeric if numeric >= 0 else None
+        except ValueError:
+            pass
+        matches = list(re.finditer(r"(\d+(?:\.\d+)?)(ms|s|m|h)", raw))
+        if not matches or "".join(match.group(0) for match in matches) != raw:
+            return None
+        factors = {"ms": 0.001, "s": 1.0, "m": 60.0, "h": 3600.0}
+        return sum(float(match.group(1)) * factors[match.group(2)] for match in matches)
+
+    @classmethod
+    def _rate_limit(cls, headers: httpx.Headers) -> RateLimitInfo | None:
+        def integer(name: str) -> int | None:
+            value = headers.get(name)
+            try:
+                parsed = int(value) if value is not None else None
+                return parsed if parsed is not None and parsed >= 0 else None
+            except (TypeError, ValueError):
+                return None
+
+        info = RateLimitInfo(
+            requests_remaining=integer("x-ratelimit-remaining-requests"),
+            tokens_remaining=integer("x-ratelimit-remaining-tokens"),
+            requests_reset_seconds=cls._reset_seconds(headers.get("x-ratelimit-reset-requests")),
+            tokens_reset_seconds=cls._reset_seconds(headers.get("x-ratelimit-reset-tokens")),
+        )
+        return info if any(value is not None for value in (
+            info.requests_remaining, info.tokens_remaining,
+            info.requests_reset_seconds, info.tokens_reset_seconds,
+        )) else None
+
+    @staticmethod
     def _usage(data: Any) -> Usage | None:
         if not isinstance(data, dict):
             return None
@@ -207,7 +247,12 @@ class OpenAICompatibleAdapter:
                     "Provider returned an invalid completion",
                     provider=self.provider_id,
                 )
-            return self._normalize_result(data, request.model)
+            result = self._normalize_result(data, request.model)
+            return GenerationResult(
+                text=result.text, model=result.model, provider=result.provider,
+                finish_reason=result.finish_reason, usage=result.usage,
+                rate_limit=self._rate_limit(response.headers),
+            )
         except ProviderAdapterError:
             raise
         except httpx.TimeoutException:

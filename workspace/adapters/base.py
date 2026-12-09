@@ -35,6 +35,15 @@ class Usage:
 
 
 @dataclass(frozen=True)
+class RateLimitInfo:
+    """Explicit upstream rate-limit counters; absent fields remain unknown."""
+    requests_remaining: int | None = None
+    tokens_remaining: int | None = None
+    requests_reset_seconds: float | None = None
+    tokens_reset_seconds: float | None = None
+
+
+@dataclass(frozen=True)
 class GenerationResult:
     text: str
     model: str
@@ -42,6 +51,7 @@ class GenerationResult:
     finish_reason: str | None = None
     usage: Usage | None = None
     raw: dict[str, Any] = field(default_factory=dict, repr=False)
+    rate_limit: RateLimitInfo | None = None
 
 
 @dataclass(frozen=True)
