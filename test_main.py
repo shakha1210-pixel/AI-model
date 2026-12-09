@@ -786,15 +786,30 @@ def test_google_docs_read_requires_connection():
 
 
 def test_google_docs_status_reflects_connection(monkeypatch):
+    import datetime
+    import uuid
+    from cryptography.fernet import Fernet
+    import database
     import google_docs_tool
 
-    assert google_docs_tool.is_connected("s-test") is False
-    monkeypatch.setitem(
-        google_docs_tool._session_tokens,
-        "s-test",
-        {"access_token": "fake", "expires_at": __import__("datetime").datetime.utcnow()},
+    session_id = f"docs-status-{uuid.uuid4().hex}"
+    monkeypatch.setenv(
+        "GOOGLE_DOCS_TOKEN_ENCRYPTION_KEY",
+        Fernet.generate_key().decode("ascii"),
     )
-    assert google_docs_tool.is_connected("s-test") is True
+    assert google_docs_tool.is_connected(session_id) is False
+    google_docs_tool._persist_tokens(
+        session_id,
+        "fake-access-token",
+        datetime.datetime.utcnow() + datetime.timedelta(hours=1),
+        "fake-refresh-token",
+    )
+    assert google_docs_tool.is_connected(session_id) is True
+    with database.SessionLocal() as db:
+        row = db.get(database.GoogleDocsCredential, session_id)
+        assert row is not None
+        db.delete(row)
+        db.commit()
 
 
 def test_chat_uses_tools_loop_when_only_google_docs_tool_enabled(monkeypatch):
