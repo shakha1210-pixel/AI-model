@@ -14,6 +14,8 @@ from urllib.parse import quote, urlsplit
 import httpx
 
 from workspace.adapters.base import (
+    EmbeddingRequest,
+    EmbeddingResult,
     GenerationRequest,
     GenerationResult,
     ProviderAdapterError,
@@ -214,6 +216,143 @@ class GoogleGeminiAdapter:
         except httpx.RequestError:
             raise ProviderAdapterError(
                 "Could not connect to the provider",
+                provider=self.provider_id,
+                retryable=True,
+            ) from None
+
+    @staticmethod
+    def _embedding_usage(data: Any) -> Usage | None:
+        if not isinstance(data, dict):
+            return None
+        prompt = data.get("promptTokenCount")
+        total = data.get("totalTokenCount")
+        prompt = prompt if isinstance(prompt, int) and not isinstance(prompt, bool) and prompt >= 0 else None
+        total = total if isinstance(total, int) and not isinstance(total, bool) and total >= 0 else None
+        if prompt is None and total is None:
+            return None
+        return Usage(input_tokens=prompt, total_tokens=total)
+
+    async def embed(
+        self,
+        request: EmbeddingRequest,
+        *,
+        api_key: str,
+        base_url: str | None = None,
+    ) -> EmbeddingResult:
+        """Create native Gemini embeddings with batchEmbedContents."""
+        if not request.inputs or any(
+            not isinstance(item, str) or not item.strip() for item in request.inputs
+        ):
+            raise ProviderAdapterError(
+                "Embedding input must contain non-empty text",
+                provider=self.provider_id,
+            )
+        supported_tasks = {
+            "RETRIEVAL_QUERY", "RETRIEVAL_DOCUMENT", "SEMANTIC_SIMILARITY",
+            "CLASSIFICATION", "CLUSTERING", "QUESTION_ANSWERING",
+            "FACT_VERIFICATION", "CODE_RETRIEVAL_QUERY",
+        }
+        if request.task_type is not None and request.task_type not in supported_tasks:
+            raise ProviderAdapterError(
+                "The requested Gemini embedding task type is unsupported",
+                provider=self.provider_id,
+            )
+
+        model = request.model.strip()
+        if model.startswith("models/"):
+            model = model[len("models/"):]
+        if not model:
+            raise ProviderAdapterError(
+                "An embedding model is required",
+                provider=self.provider_id,
+            )
+        url = self._endpoint(model, base_url, stream=False).replace(
+            ":generateContent", ":batchEmbedContents"
+        )
+        headers = self._headers(api_key)
+        requests: list[dict[str, Any]] = []
+        for item in request.inputs:
+            item_request: dict[str, Any] = {
+                "model": f"models/{model}",
+                "content": {"parts": [{"text": item}]},
+            }
+            if request.task_type is not None:
+                item_request["taskType"] = request.task_type
+            if request.dimensions is not None:
+                item_request["outputDimensionality"] = request.dimensions
+            requests.append(item_request)
+
+        try:
+            async with httpx.AsyncClient(
+                timeout=self.timeout, transport=self._transport
+            ) as client:
+                response = await client.post(
+                    url, headers=headers, json={"requests": requests}
+                )
+            self._raise_for_status(response)
+            try:
+                data = response.json()
+            except ValueError:
+                raise ProviderAdapterError(
+                    "Provider returned an invalid embeddings response",
+                    provider=self.provider_id,
+                ) from None
+            if not isinstance(data, dict) or not isinstance(data.get("embeddings"), list):
+                raise ProviderAdapterError(
+                    "Provider returned an invalid embeddings response",
+                    provider=self.provider_id,
+                )
+            rows = data["embeddings"]
+            if len(rows) != len(request.inputs):
+                raise ProviderAdapterError(
+                    "Provider returned a different number of embeddings than requested",
+                    provider=self.provider_id,
+                )
+            vectors: list[list[float]] = []
+            for row in rows:
+                values = row.get("values") if isinstance(row, dict) else None
+                if (
+                    not isinstance(values, list) or not values
+                    or any(
+                        isinstance(value, bool)
+                        or not isinstance(value, (int, float))
+                        or not math.isfinite(value)
+                        for value in values
+                    )
+                ):
+                    raise ProviderAdapterError(
+                        "Provider returned a malformed embedding",
+                        provider=self.provider_id,
+                    )
+                vectors.append([float(value) for value in values])
+            width = len(vectors[0])
+            if any(len(vector) != width for vector in vectors):
+                raise ProviderAdapterError(
+                    "Provider returned inconsistent embedding dimensions",
+                    provider=self.provider_id,
+                )
+            if request.dimensions is not None and width != request.dimensions:
+                raise ProviderAdapterError(
+                    "Provider returned an unexpected embedding dimension",
+                    provider=self.provider_id,
+                )
+            return EmbeddingResult(
+                model=request.model,
+                provider=self.provider_id,
+                embeddings=vectors,
+                usage=self._embedding_usage(data.get("usageMetadata")),
+            )
+        except ProviderAdapterError:
+            raise
+        except httpx.TimeoutException:
+            raise ProviderAdapterError(
+                "Provider embeddings request timed out",
+                provider=self.provider_id,
+                retryable=True,
+            ) from None
+        except httpx.RequestError:
+            raise ProviderAdapterError(
+                "Could not connect to the provider embeddings endpoint",
                 provider=self.provider_id,
                 retryable=True,
             ) from None
