@@ -210,6 +210,26 @@
           <div class="sidebar__sessions" id="session-list">
             <p class="sidebar__sessions-empty" data-i18n="sidebar.loading">yuklanmoqda...</p>
           </div>
+        <div class="history-panel__group prompt-library">
+          <div class="prompt-library__heading">
+            <p class="history-panel__label">PROMPT LIBRARY</p>
+            <button type="button" id="prompt-new" class="session-archive-toggle">+ Yangi</button>
+          </div>
+          <input id="prompt-search" class="prompt-library__search" type="search" placeholder="Promptlarni qidirish..." aria-label="Promptlarni qidirish" />
+          <form id="prompt-form" class="prompt-form" hidden>
+            <input id="prompt-title" type="text" maxlength="120" placeholder="Prompt nomi" aria-label="Prompt nomi" required />
+            <input id="prompt-category" type="text" maxlength="60" placeholder="Kategoriya (masalan: Kod)" aria-label="Kategoriya" value="Umumiy" required />
+            <textarea id="prompt-content" rows="4" maxlength="12000" placeholder="Prompt matni..." aria-label="Prompt matni" required></textarea>
+            <div class="prompt-form__actions">
+              <button type="submit" class="session-archive-toggle">Saqlash</button>
+              <button type="button" id="prompt-cancel" class="session-archive-toggle">Bekor qilish</button>
+            </div>
+            <p id="prompt-status" class="prompt-library__status" role="status"></p>
+          </form>
+          <div id="prompt-list" class="prompt-list">
+            <p class="sidebar__sessions-empty">Promptlar yuklanmoqda...</p>
+          </div>
+        </div>
         </div>
       </div>
       <button type="button" class="history-panel__new" id="history-new-chat">
