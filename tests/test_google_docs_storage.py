@@ -324,3 +324,76 @@ async def test_google_docs_refresh_failure_does_not_replace_stored_tokens(
     unchanged = google_docs_tool._load_credential(session_id)
     assert google_docs_tool._decrypt_access_token(unchanged) == "old-access-token"
     assert google_docs_tool._decrypt_refresh_token(unchanged) == "stable-refresh-token"
+
+
+@pytest.mark.asyncio
+async def test_google_docs_read_rejects_invalid_document_id_before_token_lookup(monkeypatch):
+    async def unexpected_token_lookup(session_id):
+        raise AssertionError("Invalid document IDs must be rejected before token lookup")
+
+    monkeypatch.setattr(google_docs_tool, "_get_access_token", unexpected_token_lookup)
+    result = await google_docs_tool.google_docs_read("session", "../not-a-document")
+    assert "document_id" in result["error"]
+
+
+@pytest.mark.asyncio
+async def test_google_docs_dispatch_applies_session_rate_limit(monkeypatch):
+    def limited(client_key):
+        assert client_key == "google-docs:rate-limited-session"
+        raise google_docs_tool.RateLimitExceeded("rate limit reached")
+
+    monkeypatch.setattr(google_docs_tool, "ENABLE_AUTH", False)
+    monkeypatch.setattr(google_docs_tool, "check_rate_limit", limited)
+    result = await google_docs_tool.dispatch(
+        "google_docs_create", {"title": "x", "content": ""}, "rate-limited-session"
+    )
+    assert result["error"] == "rate limit reached"
+
+
+@pytest.mark.asyncio
+async def test_parallel_google_docs_refresh_is_serialized(
+    isolated_google_docs_db, monkeypatch
+):
+    import asyncio
+
+    session_id = "parallel-refresh-session"
+    google_docs_tool._persist_tokens(
+        session_id,
+        "expired-access-token",
+        datetime.datetime.utcnow() - datetime.timedelta(minutes=1),
+        "stable-refresh-token",
+    )
+    calls = {"count": 0}
+
+    class FakeResponse:
+        status_code = 200
+
+        @staticmethod
+        def json():
+            return {"access_token": "single-rotated-access-token", "expires_in": 1800}
+
+    class FakeAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, url, data):
+            calls["count"] += 1
+            await asyncio.sleep(0.02)
+            return FakeResponse()
+
+    monkeypatch.setattr(google_docs_tool.httpx, "AsyncClient", FakeAsyncClient)
+    monkeypatch.setattr(google_docs_tool.rate_limiter, "REDIS_URL", "")
+
+    tokens = await asyncio.gather(
+        google_docs_tool._get_access_token(session_id),
+        google_docs_tool._get_access_token(session_id),
+    )
+
+    assert tokens == ["single-rotated-access-token", "single-rotated-access-token"]
+    assert calls["count"] == 1

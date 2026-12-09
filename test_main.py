@@ -782,7 +782,7 @@ def test_google_docs_read_requires_connection(monkeypatch):
     monkeypatch.setattr(google_docs_tool, "ENABLE_AUTH", False)
 
     result = asyncio.run(
-        google_docs_tool.dispatch("google_docs_read", {"document_id": "abc"}, session_id="hech-qachon-ulanmagan")
+        google_docs_tool.dispatch("google_docs_read", {"document_id": "abcdefghijklmnopqrstuvwxyz1234"}, session_id="hech-qachon-ulanmagan")
     )
     assert "ulanmagan" in result["error"]
 
