@@ -10,6 +10,14 @@ from sqlalchemy.orm import Session
 
 from auth import get_current_user
 from database import Agent, ProviderConnection, SessionLocal, User
+from workspace.providers import get_provider
+from workspace.routing.fallback import (
+    FallbackCandidate,
+    FallbackRoutingError,
+    generate_with_fallback,
+    get_cooldown_store,
+    CooldownStoreError,
+)
 from workspace.adapters.base import GenerationRequest, ModelMessage, ProviderAdapterError
 from workspace.adapters.factory import get_provider_adapter
 from workspace.credentials.encryption import CredentialEncryptionError, decrypt_api_key
@@ -27,6 +35,30 @@ ALLOWED_PERMISSIONS = {
 }
 
 
+class FallbackRoute(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    connection_id: str = Field(min_length=1, max_length=64)
+    model_id: str = Field(min_length=1, max_length=160)
+
+    @field_validator("connection_id", "model_id")
+    @classmethod
+    def require_nonblank_route_fields(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("Fallback route fields must not be blank")
+        return value
+
+
+def _validate_fallback_route_list(value: list[FallbackRoute]) -> list[FallbackRoute]:
+    if len(value) > 3:
+        raise ValueError("At most three fallback routes are allowed")
+    ids = [route.connection_id for route in value]
+    if len(ids) != len(set(ids)):
+        raise ValueError("Fallback connections must be unique")
+    return value
+
+
 class AgentCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -35,6 +67,7 @@ class AgentCreate(BaseModel):
     system_prompt: str = Field(min_length=1, max_length=12000)
     provider_connection_id: str = Field(min_length=1, max_length=64)
     model_id: str = Field(min_length=1, max_length=160)
+    fallback_routes: list[FallbackRoute] = Field(default_factory=list, max_length=3)
     temperature: float = Field(default=0.7, ge=0, le=2)
     max_tokens: int = Field(default=2048, ge=1, le=32768)
     permissions: list[str] = Field(default_factory=list, max_length=6)
@@ -47,6 +80,11 @@ class AgentCreate(BaseModel):
         if not value:
             raise ValueError("Field must not be blank")
         return value
+
+    @field_validator("fallback_routes")
+    @classmethod
+    def validate_fallback_routes(cls, value: list[FallbackRoute]) -> list[FallbackRoute]:
+        return _validate_fallback_route_list(value)
 
     @field_validator("permissions")
     @classmethod
@@ -78,6 +116,7 @@ class AgentUpdate(BaseModel):
     system_prompt: str | None = Field(default=None, min_length=1, max_length=12000)
     provider_connection_id: str | None = Field(default=None, min_length=1, max_length=64)
     model_id: str | None = Field(default=None, min_length=1, max_length=160)
+    fallback_routes: list[FallbackRoute] | None = Field(default=None, max_length=3)
     temperature: float | None = Field(default=None, ge=0, le=2)
     max_tokens: int | None = Field(default=None, ge=1, le=32768)
     permissions: list[str] | None = Field(default=None, max_length=6)
@@ -92,6 +131,11 @@ class AgentUpdate(BaseModel):
         if not value:
             raise ValueError("Field must not be blank")
         return value
+
+    @field_validator("fallback_routes")
+    @classmethod
+    def validate_fallback_routes(cls, value: list[FallbackRoute] | None) -> list[FallbackRoute] | None:
+        return _validate_fallback_route_list(value) if value is not None else None
 
     @field_validator("permissions")
     @classmethod
@@ -153,6 +197,7 @@ def _public_agent(agent: Agent) -> dict:
         "provider_id": connection.provider_id,
         "provider_name": connection.display_name,
         "model_id": agent.model_id,
+        "fallback_routes": agent.fallback_routes or [],
         "temperature": agent.temperature,
         "max_tokens": agent.max_tokens,
         "permissions": agent.permissions or [],
@@ -169,9 +214,14 @@ def create_agent(
     db: Session = Depends(get_db),
 ) -> dict:
     _owned_connection(db, payload.provider_connection_id, current_user.id)
+    for route in payload.fallback_routes:
+        if route.connection_id == payload.provider_connection_id:
+            raise HTTPException(status_code=422, detail="Primary connection cannot also be a fallback")
+        _owned_connection(db, route.connection_id, current_user.id)
     data = payload.model_dump()
     data["name"] = data["name"].strip()
     data["description"] = data["description"].strip()
+    data["fallback_routes"] = [route.model_dump() for route in payload.fallback_routes]
     agent = Agent(user_id=current_user.id, **data)
     db.add(agent)
     db.commit()
@@ -211,8 +261,15 @@ def update_agent(
 ) -> dict:
     agent = _owned_agent(db, agent_id, current_user.id)
     changes = payload.model_dump(exclude_unset=True)
+    primary_connection_id = changes.get("provider_connection_id", agent.provider_connection_id)
     if "provider_connection_id" in changes:
         _owned_connection(db, changes["provider_connection_id"], current_user.id)
+    if "fallback_routes" in changes:
+        for route in changes["fallback_routes"]:
+            if route.connection_id == primary_connection_id:
+                raise HTTPException(status_code=422, detail="Primary connection cannot also be a fallback")
+            _owned_connection(db, route.connection_id, current_user.id)
+        changes["fallback_routes"] = [route.model_dump() for route in changes["fallback_routes"]]
     for key, value in changes.items():
         if key == "name" and value is not None:
             value = value.strip()
@@ -277,10 +334,101 @@ async def run_agent(
         temperature=agent.temperature,
         max_tokens=agent.max_tokens,
     )
-    try:
-        result = await get_provider_adapter(connection.provider_id).generate(
-            request, api_key=api_key, base_url=base_url
+    configured_routes = [
+        FallbackCandidate(connection_id=connection.id, model_id=agent.model_id),
+        *[
+            FallbackCandidate(
+                connection_id=item["connection_id"],
+                model_id=item["model_id"],
+            )
+            for item in (agent.fallback_routes or [])
+            if isinstance(item, dict)
+            and isinstance(item.get("connection_id"), str)
+            and isinstance(item.get("model_id"), str)
+        ],
+    ]
+    owned_connections = {
+        row.id: row
+        for row in db.query(ProviderConnection)
+        .filter(
+            ProviderConnection.user_id == current_user.id,
+            ProviderConnection.id.in_([route.connection_id for route in configured_routes]),
         )
+        .all()
+    }
+    if len(owned_connections) != len(configured_routes):
+        raise HTTPException(
+            status_code=409,
+            detail="One or more configured fallback connections are no longer available",
+        )
+
+    async def dispatch(route: FallbackCandidate):
+        selected = owned_connections[route.connection_id]
+        try:
+            selected_key = decrypt_api_key(selected.encrypted_api_key)
+        except CredentialEncryptionError:
+            raise HTTPException(
+                status_code=503,
+                detail="A configured provider credential could not be decrypted",
+            ) from None
+
+        selected_base_url = selected.base_url
+        if get_provider(selected.provider_id).accepts_custom_base_url:
+            try:
+                selected_base_url = validate_public_https_base_url(selected_base_url or "")
+            except ProviderEndpointError:
+                raise HTTPException(
+                    status_code=422,
+                    detail="A configured provider endpoint failed security validation",
+                ) from None
+
+        selected_request = GenerationRequest(
+            model=route.model_id,
+            messages=[ModelMessage(role="user", content=payload.message)],
+            system=agent.system_prompt,
+            temperature=agent.temperature,
+            max_tokens=agent.max_tokens,
+        )
+        return await get_provider_adapter(selected.provider_id).generate(
+            selected_request,
+            api_key=selected_key,
+            base_url=selected_base_url,
+        )
+
+    try:
+        result, route_attempts = await generate_with_fallback(
+            user_id=current_user.id,
+            candidates=configured_routes,
+            dispatch=dispatch,
+            cooldown_store=get_cooldown_store(),
+        )
+    except CooldownStoreError:
+        raise HTTPException(
+            status_code=503,
+            detail="Provider routing state is temporarily unavailable",
+        ) from None
+    except FallbackRoutingError as exc:
+        last_error = exc.last_error
+        if last_error is None:
+            raise HTTPException(
+                status_code=429,
+                detail={
+                    "message": "All configured provider routes are cooling down",
+                    "attempts": exc.attempts,
+                },
+            ) from None
+        raise HTTPException(
+            status_code=502,
+            detail={
+                "message": str(last_error),
+                "provider": last_error.provider,
+                "status_code": last_error.status_code,
+                "retryable": last_error.retryable,
+                "attempts": exc.attempts,
+            },
+        ) from None
+    except HTTPException:
+        raise
     except ProviderAdapterError as exc:
         raise HTTPException(
             status_code=502,
@@ -289,6 +437,7 @@ async def run_agent(
                 "provider": exc.provider,
                 "status_code": exc.status_code,
                 "retryable": exc.retryable,
+                "attempts": 1,
             },
         ) from None
 
@@ -304,6 +453,7 @@ async def run_agent(
         "text": result.text,
         "model": result.model,
         "provider": result.provider,
+        "route_attempts": route_attempts,
         "finish_reason": result.finish_reason,
         "usage": usage,
     }

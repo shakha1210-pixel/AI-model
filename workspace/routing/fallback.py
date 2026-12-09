@@ -1,0 +1,205 @@
+"""Tenant-scoped provider fallback with bounded, shared cooldown state.
+
+The control-flow follows FreeLLMAPI's shared fallback-loop pattern, adapted to
+Apeiron's explicit per-agent routes and per-user provider credentials. It never
+discovers or borrows another user's provider keys.
+"""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import math
+import os
+import time
+from dataclasses import dataclass
+from typing import Awaitable, Callable, Protocol, TypeVar
+
+from workspace.adapters.base import GenerationResult, ProviderAdapterError
+
+T = TypeVar("T", bound=GenerationResult)
+MAX_FALLBACK_ROUTES = 3
+MAX_COOLDOWN_SECONDS = 24 * 60 * 60
+
+
+@dataclass(frozen=True)
+class FallbackCandidate:
+    connection_id: str
+    model_id: str
+
+
+@dataclass(frozen=True)
+class RouteAttempt:
+    connection_id: str
+    model_id: str
+    outcome: str
+
+
+class CooldownStoreError(RuntimeError):
+    """Shared routing state is unavailable; production must fail closed."""
+
+
+class CooldownStore(Protocol):
+    async def remaining(self, user_id: str, candidate: FallbackCandidate) -> int: ...
+    async def set(self, user_id: str, candidate: FallbackCandidate, seconds: int) -> None: ...
+    async def clear(self, user_id: str, candidate: FallbackCandidate) -> None: ...
+
+
+def _key(user_id: str, candidate: FallbackCandidate) -> str:
+    tenant = hashlib.sha256(user_id.encode("utf-8")).hexdigest()
+    model = hashlib.sha256(candidate.model_id.encode("utf-8")).hexdigest()
+    return f"apeiron:provider-cooldown:v1:{tenant}:{candidate.connection_id}:{model}"
+
+
+class MemoryCooldownStore:
+    """Development/test-only cooldown store; not shared between workers."""
+
+    def __init__(self) -> None:
+        self._expires: dict[str, float] = {}
+        self._lock = asyncio.Lock()
+
+    async def remaining(self, user_id: str, candidate: FallbackCandidate) -> int:
+        key = _key(user_id, candidate)
+        async with self._lock:
+            expires = self._expires.get(key, 0)
+            left = max(0, math.ceil(expires - time.monotonic()))
+            if not left:
+                self._expires.pop(key, None)
+            return left
+
+    async def set(self, user_id: str, candidate: FallbackCandidate, seconds: int) -> None:
+        key = _key(user_id, candidate)
+        async with self._lock:
+            self._expires[key] = time.monotonic() + max(1, min(seconds, MAX_COOLDOWN_SECONDS))
+
+    async def clear(self, user_id: str, candidate: FallbackCandidate) -> None:
+        async with self._lock:
+            self._expires.pop(_key(user_id, candidate), None)
+
+
+class RedisCooldownStore:
+    """Redis-backed cooldowns shared by all Apeiron API workers."""
+
+    def __init__(self, redis_url: str) -> None:
+        from redis.asyncio import Redis
+        self._client = Redis.from_url(redis_url, decode_responses=True, socket_connect_timeout=2, socket_timeout=2)
+
+    async def remaining(self, user_id: str, candidate: FallbackCandidate) -> int:
+        try:
+            ttl = await self._client.ttl(_key(user_id, candidate))
+            return max(0, int(ttl)) if ttl > 0 else 0
+        except Exception as exc:
+            raise CooldownStoreError("Redis cooldown lookup failed") from exc
+
+    async def set(self, user_id: str, candidate: FallbackCandidate, seconds: int) -> None:
+        try:
+            await self._client.set(
+                _key(user_id, candidate),
+                "1",
+                ex=max(1, min(int(seconds), MAX_COOLDOWN_SECONDS)),
+            )
+        except Exception as exc:
+            raise CooldownStoreError("Redis cooldown update failed") from exc
+
+    async def clear(self, user_id: str, candidate: FallbackCandidate) -> None:
+        try:
+            await self._client.delete(_key(user_id, candidate))
+        except Exception as exc:
+            raise CooldownStoreError("Redis cooldown clear failed") from exc
+
+
+_store: CooldownStore | None = None
+
+
+def get_cooldown_store() -> CooldownStore:
+    global _store
+    if _store is not None:
+        return _store
+    redis_url = os.getenv("REDIS_URL", "").strip()
+    if redis_url:
+        _store = RedisCooldownStore(redis_url)
+    elif os.getenv("APP_ENV", "development").strip().lower() == "production":
+        raise CooldownStoreError("REDIS_URL is required for production fallback routing")
+    else:
+        _store = MemoryCooldownStore()
+    return _store
+
+
+def reset_cooldown_store_for_tests() -> None:
+    global _store
+    _store = None
+
+
+def _default_cooldown(error: ProviderAdapterError) -> int:
+    if error.retry_after_seconds is not None:
+        return max(1, min(int(math.ceil(error.retry_after_seconds)), MAX_COOLDOWN_SECONDS))
+    if error.status_code == 429:
+        return 60
+    if error.status_code is not None and error.status_code >= 500:
+        return 10
+    return 5
+
+
+class FallbackRoutingError(RuntimeError):
+    def __init__(
+        self,
+        message: str,
+        *,
+        last_error: ProviderAdapterError | None,
+        attempts: int,
+    ) -> None:
+        super().__init__(message)
+        self.last_error = last_error
+        self.attempts = attempts
+
+
+async def generate_with_fallback(
+    *,
+    user_id: str,
+    candidates: list[FallbackCandidate],
+    dispatch: Callable[[FallbackCandidate], Awaitable[T]],
+    cooldown_store: CooldownStore,
+) -> tuple[T, int]:
+    """Try only explicitly configured tenant-owned routes, at most once each."""
+    if not candidates:
+        raise FallbackRoutingError("No provider routes configured", last_error=None, attempts=0)
+    if len(candidates) > MAX_FALLBACK_ROUTES + 1:
+        raise ValueError("Too many provider fallback candidates")
+    connection_ids = [item.connection_id for item in candidates]
+    if len(connection_ids) != len(set(connection_ids)):
+        raise ValueError("Provider fallback candidates must use unique connections")
+
+    last_error: ProviderAdapterError | None = None
+    attempted = 0
+    cooling = 0
+
+    for candidate in candidates:
+        if await cooldown_store.remaining(user_id, candidate) > 0:
+            cooling += 1
+            continue
+        attempted += 1
+        try:
+            result = await dispatch(candidate)
+        except ProviderAdapterError as exc:
+            last_error = exc
+            if not exc.retryable:
+                raise FallbackRoutingError(
+                    "Provider rejected the request and is not eligible for automatic retry",
+                    last_error=exc,
+                    attempts=attempted,
+                ) from None
+            await cooldown_store.set(user_id, candidate, _default_cooldown(exc))
+            continue
+        await cooldown_store.clear(user_id, candidate)
+        return result, attempted
+
+    if attempted == 0 and cooling == len(candidates):
+        raise FallbackRoutingError(
+            "All configured provider routes are cooling down",
+            last_error=None,
+            attempts=0,
+        )
+    raise FallbackRoutingError(
+        "All eligible provider routes failed",
+        last_error=last_error,
+        attempts=attempted,
+    )
