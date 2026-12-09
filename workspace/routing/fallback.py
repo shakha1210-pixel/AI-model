@@ -11,6 +11,7 @@ from typing import Awaitable, Callable, Protocol, TypeVar
 
 from workspace.adapters.base import GenerationResult, ProviderAdapterError
 from workspace.routing.health import HealthStore, ProviderHealth, get_health_store
+from workspace.routing.usage import UsageStore, get_usage_store
 
 T = TypeVar("T", bound=GenerationResult)
 MAX_FALLBACK_ROUTES = 3
@@ -189,6 +190,7 @@ async def generate_with_fallback(
     dispatch: Callable[[FallbackCandidate], Awaitable[T]],
     cooldown_store: CooldownStore,
     health_store: HealthStore | None = None,
+    usage_store: UsageStore | None = None,
 ) -> tuple[T, int]:
     """Try only explicitly configured tenant-owned routes, at most once each."""
     if not candidates:
@@ -210,6 +212,13 @@ async def generate_with_fallback(
     # secondary routes are adaptively ranked using this tenant's own history.
     if health is not None:
         candidates = await order_fallback_candidates(user_id, candidates, health)
+
+    usage = usage_store
+    if usage is None:
+        try:
+            usage = get_usage_store()
+        except Exception:
+            usage = None
 
     last_error: ProviderAdapterError | None = None
     attempted = 0
@@ -245,6 +254,12 @@ async def generate_with_fallback(
             except Exception:
                 pass
         await cooldown_store.clear(user_id, candidate)
+        if usage is not None:
+            try:
+                await usage.record(user_id, candidate, result.usage)
+            except Exception:
+                # Usage telemetry must never turn a successful model response into a failure.
+                pass
         return result, attempted
 
     if attempted == 0 and cooling == len(candidates):
