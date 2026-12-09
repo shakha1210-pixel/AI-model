@@ -27,6 +27,7 @@ from workspace.model_catalog import (
     list_provider_models,
 )
 from workspace.providers import get_provider
+from workspace.model_catalog_cache import get_cached_provider_models
 
 
 router = APIRouter(
@@ -179,6 +180,7 @@ def delete_connection(
 @router.get("/{connection_id}/models")
 async def discover_connection_models(
     connection_id: str,
+    refresh: bool = False,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> dict:
@@ -206,10 +208,14 @@ async def discover_connection_models(
             raise HTTPException(status_code=422, detail=str(exc)) from None
 
     try:
-        models = await list_provider_models(
-            connection.provider_id,
+        catalog = await get_cached_provider_models(
+            user_id=current_user.id,
+            connection_id=connection.id,
+            provider_id=connection.provider_id,
             api_key=api_key,
             base_url=base_url,
+            force_refresh=refresh,
+            fetcher=list_provider_models,
         )
     except ModelCatalogUnsupported as exc:
         return {
@@ -234,7 +240,14 @@ async def discover_connection_models(
         "provider_id": connection.provider_id,
         "catalog_supported": True,
         "manual_entry_supported": True,
-        "models": [model.public_dict() for model in models],
+        "models": [model.public_dict() for model in catalog.models],
+        "cache": {
+            "hit": catalog.cache_hit,
+            "stale": catalog.stale,
+            "last_synced_at": catalog.last_synced_at,
+            "fresh_until": catalog.fresh_until,
+            "warning": catalog.warning,
+        },
     }
 
 
