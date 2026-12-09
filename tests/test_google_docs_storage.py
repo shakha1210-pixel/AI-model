@@ -340,7 +340,7 @@ async def test_google_docs_read_rejects_invalid_document_id_before_token_lookup(
 async def test_google_docs_dispatch_applies_session_rate_limit(monkeypatch):
     def limited(client_key):
         assert client_key == "google-docs:rate-limited-session"
-        raise RateLimitExceeded("rate limit reached")
+        raise google_docs_tool.RateLimitExceeded("rate limit reached")
 
     monkeypatch.setattr(google_docs_tool, "ENABLE_AUTH", False)
     monkeypatch.setattr(google_docs_tool, "check_rate_limit", limited)
