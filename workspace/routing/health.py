@@ -11,9 +11,10 @@ import hashlib
 import os
 import time
 from dataclasses import dataclass
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
-from workspace.routing.fallback import FallbackCandidate
+if TYPE_CHECKING:
+    from workspace.routing.fallback import FallbackCandidate
 
 HEALTH_TTL_SECONDS = 30 * 24 * 60 * 60
 
