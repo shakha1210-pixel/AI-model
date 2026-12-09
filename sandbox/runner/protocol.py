@@ -37,6 +37,17 @@ def _reject() -> None:
     raise ValueError("invalid_job_capability")
 
 
+def _decode_canonical_base64url(value: str) -> bytes:
+    """Decode unpadded base64url and reject non-canonical encodings."""
+    try:
+        decoded = base64.b64decode(value + "=", altchars=b"-_", validate=True)
+    except (ValueError, base64.binascii.Error):
+        _reject()
+    if base64.urlsafe_b64encode(decoded).rstrip(b"=").decode("ascii") != value:
+        _reject()
+    return decoded
+
+
 def _canonical_signing_bytes(message: Mapping[str, Any]) -> bytes:
     """Return deterministic bytes for the envelope excluding the signature."""
     capability = message["capability"]
@@ -117,6 +128,8 @@ def verify_job_message(
         _reject()
     if not isinstance(nonce, str) or not _NONCE_RE.fullmatch(nonce):
         _reject()
+    if len(_decode_canonical_base64url(nonce)) != 32:
+        _reject()
     if audience != EXPECTED_AUDIENCE:
         _reject()
     if (
@@ -151,8 +164,10 @@ def verify_job_message(
         expected = hmac.new(
             secret, _canonical_signing_bytes(message), hashlib.sha256
         ).digest()
-        supplied = base64.urlsafe_b64decode(signature + "=")
+        supplied = _decode_canonical_base64url(signature)
     except (KeyError, TypeError, ValueError):
+        _reject()
+    if len(supplied) != hashlib.sha256().digest_size:
         _reject()
     if not hmac.compare_digest(expected, supplied):
         _reject()

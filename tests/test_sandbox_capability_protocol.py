@@ -120,6 +120,20 @@ def test_signature_binds_permissions_and_payload_digest():
         verify_job_message(message, KEYRING, now=NOW)
 
 
+
+@pytest.mark.parametrize("field", ["nonce", "signature"])
+def test_rejects_noncanonical_base64url_encoding(field):
+    message = make_message()
+    value = message["capability"][field]
+    alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+    last = alphabet.index(value[-1])
+    # The low four bits in the final base64url character are unused for
+    # 32-byte values. Changing them can preserve decoded bytes but is not
+    # the one canonical unpadded representation.
+    message["capability"][field] = value[:-1] + alphabet[last + 1]
+    with pytest.raises(ValueError, match="invalid_job_capability"):
+        verify_job_message(message, KEYRING, now=NOW)
+
 def test_signer_rejects_short_keys():
     message = make_message()
     unsigned = copy.deepcopy(message)
