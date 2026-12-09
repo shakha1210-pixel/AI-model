@@ -676,14 +676,12 @@ def test_chat_uses_tools_loop_when_only_github_tool_enabled(monkeypatch):
 def test_tools_active_tools_respects_flags(monkeypatch):
     import tools
 
-    monkeypatch.setattr(tools, "ENABLE_TOOLS", False)
     monkeypatch.setattr(tools, "ENABLE_GITHUB_TOOL", False)
     monkeypatch.setattr(tools, "ENABLE_GOOGLE_DOCS_TOOL", False)
     monkeypatch.setattr(tools, "ENABLE_PROJECT_FILES_TOOL", False)
     monkeypatch.setattr(tools, "ENABLE_COLLAB_TOOL", False)
     assert tools._active_tools() == []
 
-    monkeypatch.setattr(tools, "ENABLE_TOOLS", True)
     names = [t["name"] for t in tools._active_tools()]
     assert "run_python_code" not in names
     assert not any(n.startswith("github_") for n in names)
