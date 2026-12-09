@@ -60,13 +60,6 @@
         <span data-i18n="sidebar.newChat">Yangi suhbat</span>
       </button>
 
-      <div class="sidebar__sessions-wrap">
-        <p class="section-label" data-i18n="sidebar.conversations" style="margin: 0 0 8px 4px;">Suhbatlar</p>
-        <div class="sidebar__sessions" id="session-list">
-          <p class="sidebar__sessions-empty" data-i18n="sidebar.loading">yuklanmoqda...</p>
-        </div>
-      </div>
-
       <nav class="sidebar__nav">
         <a class="sidebar__link is-active" href="index.html" data-i18n-title="nav.chat" title="Suhbat">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
@@ -120,6 +113,9 @@
         <span></span>
         <div class="topbar-actions">
           <span id="rate-limit-badge" class="rate-limit-badge" hidden></span>
+          <button type="button" class="icon-btn history-toggle" id="history-toggle" aria-label="Chat tarixini ochish" title="Chat tarixi">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 5h18M3 12h18M3 19h18"/></svg>
+          </button>
         </div>
       </div>
 
@@ -195,6 +191,29 @@
         <p id="status" class="status" role="status"></p>
       </div>
     </main>
+
+    <aside class="history-panel" id="history-panel" aria-label="Chat tarixi">
+      <div class="history-panel__header">
+        <div>
+          <span class="history-panel__eyebrow">APEIRON / ARCHIVE</span>
+          <h2>Chat history</h2>
+        </div>
+        <button type="button" class="icon-btn history-close" id="history-close" aria-label="Tarix panelini yopish">×</button>
+      </div>
+      <div class="history-panel__content">
+        <div class="history-panel__group">
+          <p class="history-panel__label">RECENT CONVERSATIONS</p>
+          <div class="sidebar__sessions" id="session-list">
+            <p class="sidebar__sessions-empty" data-i18n="sidebar.loading">yuklanmoqda...</p>
+          </div>
+        </div>
+      </div>
+      <button type="button" class="history-panel__new" id="history-new-chat">
+        <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+        <span data-i18n="sidebar.newChat">Yangi suhbat</span>
+      </button>
+    </aside>
+    <div class="history-scrim" id="history-scrim"></div>
   </div>
 
   <div id="limit-modal" class="modal-overlay" hidden>
@@ -241,7 +260,27 @@
       const scrim = document.getElementById("sidebar-scrim");
       const mobileToggle = document.getElementById("sidebar-toggle");
       const collapseBtn = document.getElementById("collapse-btn");
+      const historyPanel = document.getElementById("history-panel");
+      const historyToggle = document.getElementById("history-toggle");
+      const historyClose = document.getElementById("history-close");
+      const historyScrim = document.getElementById("history-scrim");
+      const historyNewChat = document.getElementById("history-new-chat");
       const mq = window.matchMedia("(max-width: 860px)");
+
+      function closeHistoryPanel() {
+        historyPanel?.classList.remove("is-open");
+        historyScrim?.classList.remove("is-open");
+      }
+      historyToggle?.addEventListener("click", () => {
+        historyPanel?.classList.toggle("is-open");
+        historyScrim?.classList.toggle("is-open");
+      });
+      historyClose?.addEventListener("click", closeHistoryPanel);
+      historyScrim?.addEventListener("click", closeHistoryPanel);
+      historyNewChat?.addEventListener("click", () => {
+        document.getElementById("new-chat-btn")?.click();
+        closeHistoryPanel();
+      });
 
       // Mobil: sidebar ochish/yopish (overlay)
       function syncToggleVisibility() {
