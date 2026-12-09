@@ -127,9 +127,9 @@ async def call_claude_with_tools(
     message: str, history: list[dict], session_id: str = "noma'lum"
 ) -> str:
     """
-    call_claude()ga o'xshaydi, lekin Claude'ga run_python_code tool'idan
-    foydalanish imkonini beradi va tool natijasini yana Claude'ga qaytarib,
-    yakuniy javobni hosil qiladi.
+    Claude tool-use sikli: faqat _active_tools() orqali yoqilgan tashqi
+    integratsiyalarni bajaradi. Host ichida foydalanuvchi Python kodi
+    hech qachon bajarilmaydi.
     """
     if not ANTHROPIC_API_KEY:
         raise RuntimeError("ANTHROPIC_API_KEY sozlanmagan.")
@@ -187,10 +187,8 @@ async def call_claude_with_tools(
 async def stream_claude_with_tools(
     message: str, history: list[dict], session_id: str = "noma'lum"
 ):
-    """call_claude_with_tools()ning oqim (streaming) varianti. Matn tayyor
-    bo'lgani sayin {"type": "text", "text": ...}, tool chaqirilganda esa
-    {"type": "tool_start", "name": ...} qaytaradi (main.py shu ikkinchisini
-    frontendga "🔧 <tool> ishlatilmoqda..." belgisi sifatida yuboradi)."""
+    """Ruxsat etilgan tashqi integratsiyalar uchun streaming tool-use sikli.
+    Foydalanuvchi Python kodi host ichida hech qachon bajarilmaydi."""
     if not ANTHROPIC_API_KEY:
         raise RuntimeError("ANTHROPIC_API_KEY sozlanmagan.")
 
