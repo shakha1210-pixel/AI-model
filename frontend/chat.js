@@ -16,6 +16,19 @@ const sessionSearchEl = document.getElementById("session-search");
 const sessionArchiveToggle = document.getElementById("session-archive-toggle");
 let cachedSessions = [];
 let showArchivedSessions = false;
+const promptListEl = document.getElementById("prompt-list");
+const promptSearchEl = document.getElementById("prompt-search");
+const promptFormEl = document.getElementById("prompt-form");
+const promptTitleEl = document.getElementById("prompt-title");
+const promptCategoryEl = document.getElementById("prompt-category");
+const promptContentEl = document.getElementById("prompt-content");
+const promptStatusEl = document.getElementById("prompt-status");
+const promptNewButton = document.getElementById("prompt-new");
+const promptCancelButton = document.getElementById("prompt-cancel");
+let cachedPrompts = [];
+let editingPromptId = null;
+let promptsUseLocalStorage = false;
+const PROMPT_STORAGE_KEY = "apeiron_prompt_library_v1";
 const rateLimitBadge = document.getElementById("rate-limit-badge");
 const fileInput = document.getElementById("file-input");
 const attachButton = document.getElementById("attach-button");
@@ -1063,6 +1076,199 @@ inputEl.addEventListener("input", () => {
   inputEl.style.height = `${inputEl.scrollHeight}px`;
 });
 
+/* ---------------------------------------------------------------------
+   Prompt Library — authenticated prompts are stored per user in DB;
+   guest prompts stay in this browser's localStorage.
+   --------------------------------------------------------------------- */
+
+function localPrompts() {
+  try {
+    const value = JSON.parse(localStorage.getItem(PROMPT_STORAGE_KEY) || "[]");
+    return Array.isArray(value) ? value : [];
+  } catch { return []; }
+}
+
+function saveLocalPrompts(prompts) {
+  localStorage.setItem(PROMPT_STORAGE_KEY, JSON.stringify(prompts));
+}
+
+async function loadPrompts() {
+  if (!promptListEl) return;
+  try {
+    const response = await authFetch("/prompts");
+    if (response.ok) {
+      const data = await response.json();
+      promptsUseLocalStorage = false;
+      cachedPrompts = data.prompts || [];
+    } else if (response.status === 401 || response.status === 404) {
+      promptsUseLocalStorage = true;
+      cachedPrompts = localPrompts();
+    } else {
+      throw new Error("Promptlarni yuklab bo'lmadi.");
+    }
+  } catch (error) {
+    if (error.message === "Promptlarni yuklab bo'lmadi.") {
+      promptListEl.textContent = error.message;
+      return;
+    }
+    promptsUseLocalStorage = true;
+    cachedPrompts = localPrompts();
+  }
+  renderPrompts();
+}
+
+function renderPrompts() {
+  if (!promptListEl) return;
+  const term = (promptSearchEl?.value || "").trim().toLocaleLowerCase();
+  const visible = cachedPrompts.filter((p) =>
+    [p.title, p.content, p.category].join(" ").toLocaleLowerCase().includes(term)
+  );
+  promptListEl.replaceChildren();
+  if (!visible.length) {
+    const empty = document.createElement("p");
+    empty.className = "sidebar__sessions-empty";
+    empty.textContent = term ? "Mos prompt topilmadi." : "Hozircha prompt yo'q. + Yangi orqali qo'shing.";
+    promptListEl.appendChild(empty);
+    return;
+  }
+  visible.forEach((prompt) => {
+    const item = document.createElement("div");
+    item.className = "prompt-item";
+    const use = document.createElement("button");
+    use.type = "button";
+    use.className = "prompt-item__use";
+    const title = document.createElement("span");
+    title.className = "prompt-item__title";
+    title.textContent = (prompt.is_favorite ? "★ " : "") + prompt.title;
+    const category = document.createElement("span");
+    category.className = "prompt-item__category";
+    category.textContent = prompt.category || "Umumiy";
+    use.append(title, category);
+    use.title = "Promptni yozish maydoniga joylash";
+    use.addEventListener("click", () => {
+      inputEl.value = prompt.content;
+      inputEl.dispatchEvent(new Event("input", { bubbles: true }));
+      inputEl.focus();
+    });
+    const actions = document.createElement("div");
+    actions.className = "prompt-item__actions";
+    const action = (label, hint, callback) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "session-item__action";
+      button.textContent = label;
+      button.title = hint;
+      button.setAttribute("aria-label", hint);
+      button.addEventListener("click", callback);
+      actions.appendChild(button);
+    };
+    action(prompt.is_favorite ? "★" : "☆", "Sevimlilarga qo'shish yoki olib tashlash", () => {
+      mutatePrompt(prompt.id, { is_favorite: !prompt.is_favorite });
+    });
+    action("✎", "Promptni tahrirlash", () => openPromptForm(prompt));
+    action("×", "Promptni o'chirish", () => removePrompt(prompt.id));
+    item.append(use, actions);
+    promptListEl.appendChild(item);
+  });
+}
+
+function openPromptForm(prompt = null) {
+  editingPromptId = prompt?.id || null;
+  promptTitleEl.value = prompt?.title || "";
+  promptCategoryEl.value = prompt?.category || "Umumiy";
+  promptContentEl.value = prompt?.content || "";
+  promptStatusEl.textContent = "";
+  promptFormEl.hidden = false;
+  promptTitleEl.focus();
+}
+
+function closePromptForm() {
+  promptFormEl.reset();
+  promptCategoryEl.value = "Umumiy";
+  promptFormEl.hidden = true;
+  editingPromptId = null;
+  promptStatusEl.textContent = "";
+}
+
+async function mutatePrompt(promptId, changes) {
+  if (promptsUseLocalStorage) {
+    cachedPrompts = cachedPrompts.map((p) => p.id === promptId ? { ...p, ...changes } : p);
+    saveLocalPrompts(cachedPrompts);
+    renderPrompts();
+    return;
+  }
+  try {
+    const response = await authFetch(`/prompts/${encodeURIComponent(promptId)}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(changes),
+    });
+    if (!response.ok) throw new Error("Promptni yangilab bo'lmadi.");
+    const updated = await response.json();
+    cachedPrompts = cachedPrompts.map((p) => p.id === promptId ? updated : p);
+    renderPrompts();
+  } catch (error) { promptStatusEl.textContent = error.message; }
+}
+
+async function removePrompt(promptId) {
+  if (!window.confirm("Promptni o'chirasizmi?")) return;
+  if (promptsUseLocalStorage) {
+    cachedPrompts = cachedPrompts.filter((p) => p.id !== promptId);
+    saveLocalPrompts(cachedPrompts);
+    renderPrompts();
+    return;
+  }
+  try {
+    const response = await authFetch(`/prompts/${encodeURIComponent(promptId)}`, { method: "DELETE" });
+    if (!response.ok) throw new Error("Promptni o'chirib bo'lmadi.");
+    cachedPrompts = cachedPrompts.filter((p) => p.id !== promptId);
+    renderPrompts();
+  } catch (error) { promptStatusEl.textContent = error.message; }
+}
+
+promptNewButton?.addEventListener("click", () => openPromptForm());
+promptCancelButton?.addEventListener("click", closePromptForm);
+promptSearchEl?.addEventListener("input", renderPrompts);
+promptFormEl?.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const payload = {
+    title: promptTitleEl.value.trim(),
+    category: promptCategoryEl.value.trim() || "Umumiy",
+    content: promptContentEl.value.trim(),
+  };
+  if (!payload.title || !payload.content) {
+    promptStatusEl.textContent = "Nom va prompt matnini kiriting.";
+    return;
+  }
+  try {
+    if (promptsUseLocalStorage) {
+      const now = new Date().toISOString();
+      if (editingPromptId) {
+        cachedPrompts = cachedPrompts.map((p) => p.id === editingPromptId ? { ...p, ...payload, updated_at: now } : p);
+      } else {
+        cachedPrompts.unshift({ id: crypto.randomUUID(), ...payload, is_favorite: false, created_at: now, updated_at: now });
+      }
+      saveLocalPrompts(cachedPrompts);
+    } else {
+      const url = editingPromptId ? `/prompts/${encodeURIComponent(editingPromptId)}` : "/prompts";
+      const response = await authFetch(url, {
+        method: editingPromptId ? "PATCH" : "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      if (!response.ok) {
+        const errorData = await response.json().catch(() => ({}));
+        throw new Error(errorData.detail || "Promptni saqlab bo'lmadi.");
+      }
+      const saved = await response.json();
+      if (editingPromptId) cachedPrompts = cachedPrompts.map((p) => p.id === editingPromptId ? saved : p);
+      else cachedPrompts.unshift(saved);
+    }
+    closePromptForm();
+    renderPrompts();
+  } catch (error) { promptStatusEl.textContent = error.message; }
+});
+
 // Ishga tushirish
 // Sessiya mavjud bo'lsa (qaytgan foydalanuvchi), landing holatini darhol
 // yashiramiz — aks holda tarix yuklangunga qadar bir lahza "yangi vazifa"
@@ -1076,5 +1282,6 @@ loadHistory().then(() => {
   }
 });
 loadSessions();
+loadPrompts();
 refreshRateLimit();
 probeFilesEnabled();
