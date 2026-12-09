@@ -234,6 +234,7 @@ class Agent(Base):
     description = Column(String(500), nullable=False, default="")
     system_prompt = Column(Text, nullable=False)
     model_id = Column(String(160), nullable=False)
+    fallback_routes = Column(JSON, nullable=False, default=list, server_default=text("'[]'"))
     temperature = Column(Float, nullable=False, default=0.7)
     max_tokens = Column(Integer, nullable=False, default=2048)
     permissions = Column(JSON, nullable=False, default=list)
