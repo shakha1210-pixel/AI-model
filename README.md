@@ -116,3 +116,21 @@ Katta o‘zgarishlarni alohida branch va Pull Request orqali kiriting. Har bir P
 ## English summary
 
 Apeiron is a multi-provider AI assistant and agent workspace built with FastAPI and a static HTML/CSS/JavaScript frontend. It includes provider connections, agent configuration and one-turn execution, projects, authentication, and multilingual UI. See the deployment guide for Render setup and review the security notes before production use.
+
+
+### Google Docs token storage
+
+Google Docs ulanishini yoqish uchun `ENABLE_GOOGLE_DOCS_TOOL=true` bilan birga
+`ENABLE_DATABASE=true` va `GOOGLE_DOCS_TOKEN_ENCRYPTION_KEY` sozlanishi shart.
+Access/refresh tokenlar ma'lumotlar bazasida Fernet bilan shifrlangan holda
+saqlanadi. Kalitni quyidagicha yarating va Render Environment'da maxfiy qiymat
+sifatida saqlang:
+
+```bash
+python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+```
+
+Kalitni yo'qotmang yoki o'zgartirmang: eski tokenlarni ochib bo'lmaydi va
+foydalanuvchilar Google Docs hisobini qayta ulashlari kerak bo'ladi. Kalitni
+Git'ga yoki chatga joylamang. Production uchun doimiy PostgreSQL bazasidan
+foydalaning; SQLite fayli ephemeral deploy diskida yo'qolishi mumkin.
