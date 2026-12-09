@@ -1361,10 +1361,12 @@ if ENABLE_AUTH and ENABLE_DATABASE:
     from workspace.api.connections import router as provider_connections_router
     from workspace.api.agents import router as workspace_agents_router
     from workspace.api.embeddings import router as workspace_embeddings_router
+    from workspace.api.vector_spaces import router as vector_spaces_router
 
     app.include_router(provider_connections_router)
     app.include_router(workspace_agents_router)
     app.include_router(workspace_embeddings_router)
+    app.include_router(vector_spaces_router)
 
 if ENABLE_GOOGLE_DOCS_TOOL:
     if not ENABLE_DATABASE:

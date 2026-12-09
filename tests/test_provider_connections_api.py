@@ -10,8 +10,9 @@ from sqlalchemy.pool import StaticPool
 
 import workspace.api.connections as connections_api
 import workspace.api.embeddings as embeddings_api
+import workspace.api.vector_spaces as vector_spaces_api
 from auth import get_current_user
-from database import Base, ProviderConnection, User
+from database import Base, ProviderConnection, User, VectorSpace
 from workspace.adapters.base import EmbeddingResult, GenerationResult, Usage
 from workspace.credentials.encryption import decrypt_api_key
 from workspace.model_catalog import ModelCatalogUnsupported, ModelInfo
@@ -47,8 +48,10 @@ def api_context(monkeypatch):
     app = FastAPI()
     app.include_router(connections_api.router)
     app.include_router(embeddings_api.router)
+    app.include_router(vector_spaces_api.router)
     app.dependency_overrides[connections_api.get_db] = override_db
     app.dependency_overrides[embeddings_api.get_db] = override_db
+    app.dependency_overrides[vector_spaces_api.get_db] = override_db
     app.dependency_overrides[get_current_user] = lambda: user
     client = TestClient(app)
     yield client, TestingSession, user, app
@@ -370,3 +373,101 @@ def test_embeddings_endpoint_rejects_oversized_batches(api_context):
         json={"model": "embed-test", "input": ["text"] * 65},
     )
     assert response.status_code == 422
+
+
+
+def test_successful_embedding_registers_actual_vector_space_and_is_idempotent(api_context, monkeypatch):
+    client, TestingSession, user, _ = api_context
+    created = _create_openai_connection(client)
+    connection_id = created.json()["id"]
+
+    class FakeEmbeddingAdapter:
+        async def embed(self, request, *, api_key, base_url=None):
+            return EmbeddingResult(
+                model=request.model,
+                provider="openai",
+                embeddings=[[0.1, 0.2, 0.3]],
+                usage=Usage(input_tokens=2, total_tokens=2),
+            )
+
+    class FakeUsageStore:
+        async def record(self, *args, **kwargs):
+            return None
+
+    monkeypatch.setattr(embeddings_api, "get_provider_adapter", lambda provider_id: FakeEmbeddingAdapter())
+    monkeypatch.setattr(embeddings_api, "get_usage_store", lambda: FakeUsageStore())
+
+    for _ in range(2):
+        response = client.post(
+            f"/api/workspace/connections/{connection_id}/embeddings",
+            json={"model": "embed-model-v1", "input": "hello"},
+        )
+        assert response.status_code == 200
+        assert response.json()["vector_space"]["dimensions"] == 3
+        assert response.json()["vector_space"]["task_type"] is None
+
+    with TestingSession() as db:
+        rows = db.query(VectorSpace).filter_by(user_id=user.id).all()
+        assert len(rows) == 1
+        assert rows[0].provider_connection_id == connection_id
+        assert rows[0].model_id == "embed-model-v1"
+        assert rows[0].dimensions == 3
+
+
+def test_vector_space_list_and_delete_are_tenant_scoped(api_context):
+    client, TestingSession, user, app = api_context
+    created = _create_openai_connection(client)
+    connection_id = created.json()["id"]
+    with TestingSession() as db:
+        space = VectorSpace(
+            user_id=user.id,
+            provider_connection_id=connection_id,
+            provider_id="openai",
+            model_id="embed-model",
+            dimensions=1536,
+            task_type="DEFAULT",
+        )
+        db.add(space)
+        db.commit()
+        db.refresh(space)
+        space_id = space.id
+
+    listed = client.get("/api/workspace/vector-spaces")
+    assert listed.status_code == 200
+    assert listed.json()["vector_spaces"][0]["dimensions"] == 1536
+
+    app.dependency_overrides[get_current_user] = lambda: User(
+        id="another-user", email="another@example.test"
+    )
+    assert client.get("/api/workspace/vector-spaces").json()["vector_spaces"] == []
+    denied = client.delete(f"/api/workspace/vector-spaces/{space_id}")
+    assert denied.status_code == 404
+
+    app.dependency_overrides[get_current_user] = lambda: user
+    deleted = client.delete(f"/api/workspace/vector-spaces/{space_id}")
+    assert deleted.status_code == 200
+    assert deleted.json()["status"] == "deleted"
+
+
+
+def test_deleting_provider_connection_removes_its_vector_space_metadata(api_context, monkeypatch):
+    client, TestingSession, user, _ = api_context
+    created = _create_openai_connection(client)
+    connection_id = created.json()["id"]
+    with TestingSession() as db:
+        db.add(VectorSpace(
+            user_id=user.id,
+            provider_connection_id=connection_id,
+            provider_id="openai",
+            model_id="embed-model",
+            dimensions=3,
+            task_type="DEFAULT",
+        ))
+        db.commit()
+
+    response = client.delete(f"/api/workspace/connections/{connection_id}")
+    assert response.status_code == 200
+    with TestingSession() as db:
+        assert db.query(VectorSpace).filter_by(
+            provider_connection_id=connection_id
+        ).count() == 0

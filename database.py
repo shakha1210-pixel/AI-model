@@ -11,7 +11,7 @@ import datetime
 import os
 import uuid
 
-from sqlalchemy import JSON, Boolean, Column, DateTime, Float, ForeignKey, Integer, String, Text, create_engine, inspect, text
+from sqlalchemy import JSON, Boolean, Column, DateTime, Float, ForeignKey, Integer, String, Text, UniqueConstraint, create_engine, inspect, text
 from sqlalchemy.orm import DeclarativeBase, relationship, sessionmaker
 
 DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./app.db")
@@ -202,6 +202,32 @@ class ProviderConnection(Base):
     )
     user = relationship("User", back_populates="provider_connections")
     agents = relationship("Agent", back_populates="provider_connection")
+
+
+class VectorSpace(Base):
+    """Metadata identifying a compatible embedding vector space; vectors are not stored here."""
+
+    __tablename__ = "vector_spaces"
+    __table_args__ = (
+        UniqueConstraint(
+            "user_id", "provider_connection_id", "model_id", "dimensions", "task_type",
+            name="uq_vector_space_identity",
+        ),
+    )
+
+    id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
+    user_id = Column(String, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    provider_connection_id = Column(
+        String, ForeignKey("provider_connections.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    provider_id = Column(String, nullable=False, index=True)
+    model_id = Column(String(160), nullable=False)
+    dimensions = Column(Integer, nullable=False)
+    task_type = Column(String(40), nullable=False, default="DEFAULT", server_default="DEFAULT")
+    created_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False)
+    updated_at = Column(
+        DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow, nullable=False
+    )
 
 
 class GoogleDocsCredential(Base):

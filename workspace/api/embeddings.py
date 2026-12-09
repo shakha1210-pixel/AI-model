@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from auth import get_current_user
 from database import ProviderConnection, SessionLocal, User
+from workspace.api.vector_spaces import register_vector_space
 from workspace.adapters.base import EmbeddingRequest, ProviderAdapterError
 from workspace.adapters.factory import get_provider_adapter
 from workspace.credentials.encryption import CredentialEncryptionError, decrypt_api_key
@@ -120,6 +121,23 @@ async def create_embeddings(
             headers=headers,
         ) from None
 
+    # Record vector-space metadata only; input text and vector values are never persisted.
+    vector_space = None
+    vector_space_warning = None
+    try:
+        vector_space = register_vector_space(
+            db=db,
+            user_id=current_user.id,
+            connection_id=connection.id,
+            provider_id=connection.provider_id,
+            model_id=result.model,
+            dimensions=len(result.embeddings[0]),
+            task_type=payload.task_type,
+        )
+    except Exception:
+        # Do not turn a successful, billable provider response into an API failure.
+        vector_space_warning = "Embedding succeeded, but vector-space metadata could not be saved."
+
     # Best-effort daily accounting; prompt text and vectors are never persisted.
     try:
         await get_usage_store().record(
@@ -135,6 +153,8 @@ async def create_embeddings(
             for index, vector in enumerate(result.embeddings)
         ],
         "model": result.model,
+        "vector_space": vector_space,
+        "vector_space_warning": vector_space_warning,
         "usage": {
             "prompt_tokens": result.usage.input_tokens if result.usage else None,
             "total_tokens": result.usage.total_tokens if result.usage else None,
