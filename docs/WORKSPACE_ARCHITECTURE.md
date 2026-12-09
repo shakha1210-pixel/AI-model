@@ -330,3 +330,8 @@ After every meaningful milestone update this exact file: date, tracker statuses,
 change log, immediate next task, and architecture boundaries. This document must
 always answer what is being built, how it is structured, what is verified, what
 remains, and what happens next.
+
+
+## 10. Isolated code execution status
+
+Arbitrary user-supplied Python execution remains disabled. The proposed isolated runner topology, mandatory isolation profile, job lifecycle, verification gates, and staged rollout are documented in [CODE_SANDBOX_ARCHITECTURE.md](CODE_SANDBOX_ARCHITECTURE.md). This is a design proposal, not an implemented or deployed sandbox. Do not enable execution until the launch checklist in that document is complete.
