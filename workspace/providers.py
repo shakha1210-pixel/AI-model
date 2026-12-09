@@ -78,6 +78,15 @@ _PROVIDERS: tuple[ProviderDefinition, ...] = (
         supports_json_mode=True,
     ),
     ProviderDefinition(
+        id="freellmapi",
+        name="FreeLLMAPI",
+        api_style="openai",
+        description="FreeLLMAPI gateway: OpenAI-compatible chat and model catalog.",
+        default_base_url=None,
+        docs_url="https://github.com/tashfeenahmed/freellmapi",
+        accepts_custom_base_url=True,
+    ),
+    ProviderDefinition(
         id="custom_openai",
         name="Custom OpenAI-compatible",
         api_style="openai",
