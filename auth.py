@@ -33,10 +33,17 @@ _DEFAULT_JWT_SECRET = "CHANGE_ME_random_secret_key"
 JWT_SECRET = os.getenv("JWT_SECRET", _DEFAULT_JWT_SECRET)
 JWT_ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 24  # 1 kun
-AUTH_COOKIE_MODE = os.getenv("AUTH_COOKIE_MODE", "false").lower() == "true"
+APP_ENV = os.getenv("APP_ENV", "development").strip().lower()
+AUTH_COOKIE_MODE = os.getenv(
+    "AUTH_COOKIE_MODE", "true" if APP_ENV == "production" else "false"
+).lower() == "true"
 AUTH_COOKIE_NAME = "apeiron_session"
 CSRF_COOKIE_NAME = "apeiron_csrf"
 AUTH_COOKIE_SECURE = os.getenv("AUTH_COOKIE_SECURE", "true").lower() == "true"
+if APP_ENV == "production" and not AUTH_COOKIE_MODE:
+    raise RuntimeError("Production muhitida AUTH_COOKIE_MODE=true bo'lishi shart.")
+if APP_ENV == "production" and not AUTH_COOKIE_SECURE:
+    raise RuntimeError("Production muhitida AUTH_COOKIE_SECURE=true bo'lishi shart.")
 
 # FAIL-SAFE: agar ENABLE_AUTH=true bo'lsa-yu, JWT_SECRET hali standart
 # (o'zgartirilmagan) qiymatda qolgan bo'lsa, server sukut bilan ishga
