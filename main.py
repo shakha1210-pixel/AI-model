@@ -1220,6 +1220,12 @@ if ENABLE_AUTH and ENABLE_DATABASE:
     app.include_router(workspace_agents_router)
 
 if ENABLE_GOOGLE_DOCS_TOOL:
+    if not ENABLE_DATABASE:
+        raise RuntimeError(
+            "ENABLE_GOOGLE_DOCS_TOOL=true requires ENABLE_DATABASE=true for persistent encrypted token storage."
+        )
+    from workspace.credentials.encryption import validate_encryption_key
+    validate_encryption_key("GOOGLE_DOCS_TOKEN_ENCRYPTION_KEY")
     from google_docs_tool import router as google_docs_router
 
     app.include_router(google_docs_router, tags=["google-docs"])
