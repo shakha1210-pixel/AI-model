@@ -156,3 +156,37 @@ async def test_adaptive_routing_does_not_use_another_tenants_health():
     from workspace.routing.fallback import order_fallback_candidates
     ordered = await order_fallback_candidates("tenant-current", [primary, first, second], health)
     assert ordered == [primary, first, second]
+
+
+
+@pytest.mark.asyncio
+async def test_explicit_zero_remaining_header_sets_route_cooldown():
+    from workspace.adapters.base import RateLimitInfo
+
+    route = FallbackCandidate("connection-a", "model-a")
+    store = MemoryCooldownStore()
+
+    async def dispatch(_):
+        return GenerationResult(
+            text="ok", model="m", provider="provider-a",
+            rate_limit=RateLimitInfo(requests_remaining=0, requests_reset_seconds=30),
+        )
+
+    await generate_with_fallback(
+        user_id="tenant-1", candidates=[route], dispatch=dispatch, cooldown_store=store
+    )
+    assert await store.remaining("tenant-1", route) > 0
+
+
+@pytest.mark.asyncio
+async def test_unknown_rate_limit_headers_do_not_create_route_cooldown():
+    route = FallbackCandidate("connection-a", "model-a")
+    store = MemoryCooldownStore()
+
+    async def dispatch(_):
+        return _result("provider-a")
+
+    await generate_with_fallback(
+        user_id="tenant-1", candidates=[route], dispatch=dispatch, cooldown_store=store
+    )
+    assert await store.remaining("tenant-1", route) == 0
