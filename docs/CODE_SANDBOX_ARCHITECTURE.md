@@ -4,6 +4,8 @@ Status: **Design only — not implemented; arbitrary code execution remains disa
 
 Last reviewed: 2026-12-09
 
+The API/worker message format, scoped capabilities, idempotency, leases, fencing, cancellation, and result validation are specified in [Sandbox Job Protocol](SANDBOX_JOB_PROTOCOL.md). That document is also design-only; no queue or execution path is implemented.
+
 ## 1. Security objective
 
 Execute user-supplied Python only in a disposable execution environment that is isolated from the Apeiron API, its database, credentials, host filesystem, and other users' jobs. The API process must never call `exec`, `eval`, `subprocess`, or an in-process Python interpreter with user-controlled source.
