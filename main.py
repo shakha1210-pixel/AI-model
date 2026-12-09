@@ -95,9 +95,9 @@ if ENABLE_TOOLS and not CODE_EXECUTION_SANDBOX_CONFIRMED:
 ENABLE_GITHUB_TOOL = os.getenv("ENABLE_GITHUB_TOOL", "false").lower() == "true"
 
 # google_docs_tool.py: Claude'ga Google Docs hujjatlari bilan ishlash
-# imkoniyatini berish (o'qish, yaratish). Sessiya darajasida OAuth orqali
-# ulanadi (GET /google-docs/connect/{session_id}) — ENABLE_AUTH/DATABASE
-# talab qilinmaydi. DIQQAT: google_docs_tool.py dagi ogohlantirishni o'qing
+# imkoniyatini berish (o'qish, yaratish). OAuth state Redis'da, tokenlar
+# esa ENABLE_DATABASE=true bo'lgan doimiy DB'da shifrlangan saqlanadi.
+# DIQQAT: google_docs_tool.py dagi ogohlantirishni o'qing
 # — GOOGLE_CLIENT_ID/SECRET auth.py bilan bir xil OAuth client'dan qayta
 # ishlatiladi, lekin Cloud Console'da yangi redirect URI qo'shish kerak.
 ENABLE_GOOGLE_DOCS_TOOL = os.getenv("ENABLE_GOOGLE_DOCS_TOOL", "false").lower() == "true"
@@ -1220,6 +1220,12 @@ if ENABLE_AUTH and ENABLE_DATABASE:
     app.include_router(workspace_agents_router)
 
 if ENABLE_GOOGLE_DOCS_TOOL:
+    if not ENABLE_DATABASE:
+        raise RuntimeError(
+            "ENABLE_GOOGLE_DOCS_TOOL=true requires ENABLE_DATABASE=true for persistent encrypted token storage."
+        )
+    from workspace.credentials.encryption import validate_encryption_key
+    validate_encryption_key("GOOGLE_DOCS_TOKEN_ENCRYPTION_KEY")
     from google_docs_tool import router as google_docs_router
 
     app.include_router(google_docs_router, tags=["google-docs"])

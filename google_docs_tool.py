@@ -2,8 +2,9 @@
 google_docs_tool.py — Claude uchun Google Docs bilan ishlash tool'i va
 unga bog'liq OAuth ulanish oqimi.
 
-Bu tool ENABLE_AUTH/ENABLE_DATABASE'ga BOG'LIQ EMAS — sessiya (session_id)
-darajasida ishlaydi: har bir brauzer sessiyasi o'z Google hisobini
+Bu tool ENABLE_AUTH'ga BOG'LIQ EMAS, ammo shifrlangan tokenlarni saqlash
+uchun ENABLE_DATABASE=true bo'lishi SHART. U sessiya (session_id) darajasida
+ishlaydi: har bir brauzer sessiyasi o'z Google hisobini
 GET /google-docs/connect/{session_id} orqali bir marta ulaydi, so'ng shu
 sessiyada Claude google_docs_* tool'laridan foydalana oladi.
 
@@ -15,9 +16,8 @@ URIs ro'yxatiga quyidagi GOOGLE_DOCS_REDIRECT_URI qiymatini QO'SHISH kerak —
 mavjud login redirect URI'ni o'chirmang, ikkalasi ham kerak bo'ladi.
 
 Google OAuth state Redis sozlangan bo'lsa server nusxalari orasida umumiy
-saqlanadi. Google API tokenlari esa hozircha jarayon xotirasida qoladi —
-server qayta ishga tushsa yoki boshqa replika so'rovni olsa, qayta ulanish
-kerak bo'lishi mumkin.
+saqlanadi. Access va refresh tokenlar esa ma'lumotlar bazasida Fernet bilan
+shifrlangan holda saqlanadi.
 """
 
 import datetime
@@ -27,6 +27,10 @@ from urllib.parse import urlencode
 
 import httpx
 from fastapi import APIRouter, HTTPException
+from sqlalchemy.exc import SQLAlchemyError
+
+from database import GoogleDocsCredential, SessionLocal
+from workspace.credentials.encryption import CredentialEncryptionError, decrypt_secret, encrypt_secret
 from ephemeral_state import StateStoreUnavailable
 import ephemeral_state
 from fastapi.responses import RedirectResponse
@@ -81,13 +85,84 @@ GOOGLE_DOCS_TOOLS = [
     },
 ]
 
-# session_id -> {"access_token", "expires_at", "refresh_token"(ixtiyoriy)}
-_session_tokens: dict[str, dict] = {}
 _OAUTH_STATE_TTL_SECONDS = 600
+_TOKEN_ENCRYPTION_KEY_ENV = "GOOGLE_DOCS_TOKEN_ENCRYPTION_KEY"
+
+
+def _load_credential(session_id: str) -> GoogleDocsCredential | None:
+    with SessionLocal() as db:
+        row = db.get(GoogleDocsCredential, session_id)
+        if row is None:
+            return None
+        return GoogleDocsCredential(
+            session_id=row.session_id,
+            encrypted_access_token=row.encrypted_access_token,
+            encrypted_refresh_token=row.encrypted_refresh_token,
+            access_token_expires_at=row.access_token_expires_at,
+            created_at=row.created_at,
+            updated_at=row.updated_at,
+        )
+
+
+def _persist_tokens(session_id: str, access_token: str, expires_at: datetime.datetime,
+                    refresh_token: str | None = None) -> None:
+    try:
+        encrypted_access = encrypt_secret(access_token, _TOKEN_ENCRYPTION_KEY_ENV)
+        encrypted_refresh = (
+            encrypt_secret(refresh_token, _TOKEN_ENCRYPTION_KEY_ENV)
+            if refresh_token else None
+        )
+        with SessionLocal() as db:
+            row = db.get(GoogleDocsCredential, session_id)
+            if row is None:
+                row = GoogleDocsCredential(
+                    session_id=session_id,
+                    encrypted_access_token=encrypted_access,
+                    encrypted_refresh_token=encrypted_refresh,
+                    access_token_expires_at=expires_at,
+                )
+                db.add(row)
+            else:
+                row.encrypted_access_token = encrypted_access
+                if encrypted_refresh is not None:
+                    row.encrypted_refresh_token = encrypted_refresh
+                row.access_token_expires_at = expires_at
+            db.commit()
+    except CredentialEncryptionError:
+        raise
+    except SQLAlchemyError:
+        raise HTTPException(status_code=503, detail="Google Docs tokenlarini saqlash imkoni bo'lmadi.") from None
+
+
+def _decrypt_access_token(row: GoogleDocsCredential) -> str:
+    try:
+        return decrypt_secret(row.encrypted_access_token, _TOKEN_ENCRYPTION_KEY_ENV)
+    except CredentialEncryptionError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="Google Docs tokenini ochish imkoni yo'q. Shifrlash kalitini tekshiring."
+        ) from exc
+
+
+def _decrypt_refresh_token(row: GoogleDocsCredential) -> str | None:
+    if not row.encrypted_refresh_token:
+        return None
+    try:
+        return decrypt_secret(row.encrypted_refresh_token, _TOKEN_ENCRYPTION_KEY_ENV)
+    except CredentialEncryptionError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="Google Docs tokenini ochish imkoni yo'q. Shifrlash kalitini tekshiring."
+        ) from exc
 
 
 def is_connected(session_id: str) -> bool:
-    return session_id in _session_tokens
+    row = _load_credential(session_id)
+    if row is None:
+        return False
+    # Status endpoint ham noto'g'ri kalit bilan ulangan deb yolg'on ko'rsatmasin.
+    _decrypt_access_token(row)
+    return True
 
 
 @router.get("/google-docs/connect/{session_id}")
@@ -145,27 +220,27 @@ async def google_docs_callback(code: str | None = None, state: str | None = None
     data = token_response.json()
 
     expires_at = datetime.datetime.utcnow() + datetime.timedelta(seconds=data.get("expires_in", 3600))
-    entry = {"access_token": data["access_token"], "expires_at": expires_at}
-    # Google refresh_token'ni FAQAT birinchi ulanishda (prompt=consent bilan)
-    # qaytaradi — keyingi qayta ulanishlarda avvalgisini saqlab qolamiz.
-    if data.get("refresh_token"):
-        entry["refresh_token"] = data["refresh_token"]
-    elif session_id in _session_tokens and "refresh_token" in _session_tokens[session_id]:
-        entry["refresh_token"] = _session_tokens[session_id]["refresh_token"]
-    _session_tokens[session_id] = entry
+    refresh_token = data.get("refresh_token")
+    # Google refresh_token'ni keyingi ulanishlarda qaytarmasligi mumkin;
+    # mavjud shifrlangan refresh tokenni saqlab qolamiz.
+    if not refresh_token:
+        previous = _load_credential(session_id)
+        if previous:
+            refresh_token = _decrypt_refresh_token(previous)
+    _persist_tokens(session_id, data["access_token"], expires_at, refresh_token)
 
     return RedirectResponse(f"{FRONTEND_DOCS_SUCCESS_URL}?google_docs=connected")
 
 
-async def _refresh_access_token(session_id: str) -> str | None:
-    entry = _session_tokens.get(session_id)
-    if not entry or "refresh_token" not in entry:
+async def _refresh_access_token(session_id: str, row: GoogleDocsCredential) -> str | None:
+    refresh_token = _decrypt_refresh_token(row)
+    if not refresh_token:
         return None
     async with httpx.AsyncClient(timeout=20) as client:
         res = await client.post(
             GOOGLE_TOKEN_URL,
             data={
-                "refresh_token": entry["refresh_token"],
+                "refresh_token": refresh_token,
                 "client_id": GOOGLE_CLIENT_ID,
                 "client_secret": GOOGLE_CLIENT_SECRET,
                 "grant_type": "refresh_token",
@@ -174,18 +249,18 @@ async def _refresh_access_token(session_id: str) -> str | None:
     if res.status_code != 200:
         return None
     data = res.json()
-    entry["access_token"] = data["access_token"]
-    entry["expires_at"] = datetime.datetime.utcnow() + datetime.timedelta(seconds=data.get("expires_in", 3600))
-    return entry["access_token"]
+    expires_at = datetime.datetime.utcnow() + datetime.timedelta(seconds=data.get("expires_in", 3600))
+    _persist_tokens(session_id, data["access_token"], expires_at)
+    return data["access_token"]
 
 
 async def _get_access_token(session_id: str) -> str | None:
-    entry = _session_tokens.get(session_id)
-    if not entry:
+    row = _load_credential(session_id)
+    if row is None:
         return None
-    if datetime.datetime.utcnow() >= entry["expires_at"] - datetime.timedelta(seconds=30):
-        return await _refresh_access_token(session_id)
-    return entry["access_token"]
+    if datetime.datetime.utcnow() >= row.access_token_expires_at - datetime.timedelta(seconds=30):
+        return await _refresh_access_token(session_id, row)
+    return _decrypt_access_token(row)
 
 
 def _docs_error(res: httpx.Response) -> dict:
