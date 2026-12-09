@@ -20,10 +20,14 @@ saqlanadi. Access va refresh tokenlar esa ma'lumotlar bazasida Fernet bilan
 shifrlangan holda saqlanadi.
 """
 
+import asyncio
 import datetime
+import hashlib
 import json
 import os
+import re
 import secrets
+from contextlib import asynccontextmanager
 from urllib.parse import urlencode
 
 import httpx
@@ -31,6 +35,8 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.exc import SQLAlchemyError
 
 from database import GoogleDocsCredential, SessionLocal
+import rate_limiter
+from rate_limiter import RateLimitBackendUnavailable, RateLimitExceeded, check_rate_limit
 
 ENABLE_AUTH = os.getenv("ENABLE_AUTH", "false").lower() == "true"
 if ENABLE_AUTH:
@@ -99,6 +105,12 @@ GOOGLE_DOCS_TOOLS = [
 
 _OAUTH_STATE_TTL_SECONDS = 600
 _TOKEN_ENCRYPTION_KEY_ENV = "GOOGLE_DOCS_TOKEN_ENCRYPTION_KEY"
+_DOCUMENT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{20,200}$")
+_LOCAL_REFRESH_LOCKS: dict[str, asyncio.Lock] = {}
+
+
+def _valid_document_id(document_id: str) -> bool:
+    return isinstance(document_id, str) and _DOCUMENT_ID_RE.fullmatch(document_id) is not None
 
 
 def _load_credential(session_id: str) -> GoogleDocsCredential | None:
@@ -282,6 +294,46 @@ async def google_docs_callback(code: str | None = None, state: str | None = None
     return RedirectResponse(f"{FRONTEND_DOCS_SUCCESS_URL}?google_docs=connected")
 
 
+@asynccontextmanager
+async def _session_refresh_lock(session_id: str):
+    """Serialize refreshes across workers when Redis is configured."""
+    if rate_limiter.REDIS_URL:
+        try:
+            client = rate_limiter._get_redis_client()
+            digest = hashlib.sha256(session_id.encode("utf-8")).hexdigest()
+            lock = client.lock(
+                f"apeiron:google-docs-refresh:{digest}",
+                timeout=40,
+                blocking_timeout=10,
+                thread_local=False,
+            )
+            acquired = await asyncio.to_thread(lock.acquire, blocking=True)
+        except Exception as exc:
+            raise HTTPException(
+                status_code=503,
+                detail="Google Docs token yangilash xizmati vaqtincha mavjud emas.",
+            ) from exc
+        if not acquired:
+            raise HTTPException(
+                status_code=503,
+                detail="Google Docs token yangilanishi band. Birozdan so'ng qayta urinib ko'ring.",
+            )
+        try:
+            yield
+        finally:
+            try:
+                await asyncio.to_thread(lock.release)
+            except Exception:
+                # The Redis lease expires automatically if the connection is lost.
+                pass
+        return
+
+    # Single-process development fallback. Multi-instance deployments should configure REDIS_URL.
+    lock = _LOCAL_REFRESH_LOCKS.setdefault(session_id, asyncio.Lock())
+    async with lock:
+        yield
+
+
 async def _refresh_access_token(session_id: str, row: GoogleDocsCredential) -> str | None:
     refresh_token = _decrypt_refresh_token(row)
     if not refresh_token:
@@ -308,9 +360,17 @@ async def _get_access_token(session_id: str) -> str | None:
     row = _load_credential(session_id)
     if row is None:
         return None
-    if datetime.datetime.utcnow() >= row.access_token_expires_at - datetime.timedelta(seconds=30):
+    if datetime.datetime.utcnow() < row.access_token_expires_at - datetime.timedelta(seconds=30):
+        return _decrypt_access_token(row)
+
+    async with _session_refresh_lock(session_id):
+        # Another worker may have refreshed the token while this request waited.
+        row = _load_credential(session_id)
+        if row is None:
+            return None
+        if datetime.datetime.utcnow() < row.access_token_expires_at - datetime.timedelta(seconds=30):
+            return _decrypt_access_token(row)
         return await _refresh_access_token(session_id, row)
-    return _decrypt_access_token(row)
 
 
 def _docs_error(res: httpx.Response) -> dict:
@@ -318,6 +378,8 @@ def _docs_error(res: httpx.Response) -> dict:
 
 
 async def google_docs_read(session_id: str, document_id: str) -> dict:
+    if not _valid_document_id(document_id):
+        return {"error": "Google Docs document_id formati noto'g'ri."}
     token = await _get_access_token(session_id)
     if not token:
         return {"error": "Google Docs ulanmagan. Avval sozlamalar sahifasidan ulang."}
@@ -347,7 +409,9 @@ async def google_docs_create(session_id: str, title: str, content: str) -> dict:
         create_res = await client.post(DOCS_API_URL, headers=headers, json={"title": title})
         if create_res.status_code != 200:
             return _docs_error(create_res)
-        document_id = create_res.json()["documentId"]
+        document_id = create_res.json().get("documentId", "")
+        if not _valid_document_id(document_id):
+            return {"error": "Google Docs API noto'g'ri document_id qaytardi."}
 
         if content:
             update_res = await client.post(
@@ -379,6 +443,12 @@ async def dispatch(name: str, tool_input: dict, session_id: str) -> dict:
     handler = _HANDLERS.get(name)
     if not handler:
         return {"error": f"Noma'lum Google Docs tool: {name}"}
+    try:
+        check_rate_limit(f"google-docs:{session_id}")
+    except RateLimitExceeded as exc:
+        return {"error": str(exc)}
+    except RateLimitBackendUnavailable:
+        return {"error": "So'rovlarni cheklash xizmati vaqtincha mavjud emas."}
     try:
         return await handler(session_id=session_id, **tool_input)
     except TypeError as exc:
