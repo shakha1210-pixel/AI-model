@@ -9,9 +9,10 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 import workspace.api.connections as connections_api
+import workspace.api.embeddings as embeddings_api
 from auth import get_current_user
 from database import Base, ProviderConnection, User
-from workspace.adapters.base import GenerationResult, Usage
+from workspace.adapters.base import EmbeddingResult, GenerationResult, Usage
 from workspace.credentials.encryption import decrypt_api_key
 from workspace.model_catalog import ModelCatalogUnsupported, ModelInfo
 
@@ -45,7 +46,9 @@ def api_context(monkeypatch):
 
     app = FastAPI()
     app.include_router(connections_api.router)
+    app.include_router(embeddings_api.router)
     app.dependency_overrides[connections_api.get_db] = override_db
+    app.dependency_overrides[embeddings_api.get_db] = override_db
     app.dependency_overrides[get_current_user] = lambda: user
     client = TestClient(app)
     yield client, TestingSession, user, app
@@ -298,3 +301,72 @@ def test_freellmapi_model_catalog_uses_saved_gateway_endpoint(api_context, monke
         "base_url": "https://gateway.example.test/v1",
     }
     assert "gateway-secret" not in response.text
+
+
+
+def test_embeddings_endpoint_uses_owned_connection_and_returns_openai_shape(api_context, monkeypatch):
+    client, _, _, _ = api_context
+    created = _create_openai_connection(client)
+    connection_id = created.json()["id"]
+    captured = {}
+
+    class FakeEmbeddingAdapter:
+        async def embed(self, request, *, api_key, base_url=None):
+            captured.update(model=request.model, inputs=request.inputs, api_key=api_key, base_url=base_url)
+            return EmbeddingResult(
+                model=request.model,
+                provider="openai",
+                embeddings=[[0.1, 0.2], [0.3, 0.4]],
+                usage=Usage(input_tokens=6, total_tokens=6),
+            )
+
+    class FakeUsageStore:
+        async def record(self, user_id, candidate, usage):
+            captured["usage_record"] = (user_id, candidate.connection_id, candidate.model_id, usage.total_tokens)
+
+    monkeypatch.setattr(embeddings_api, "get_provider_adapter", lambda provider_id: FakeEmbeddingAdapter())
+    monkeypatch.setattr(embeddings_api, "get_usage_store", lambda: FakeUsageStore())
+
+    response = client.post(
+        f"/api/workspace/connections/{connection_id}/embeddings",
+        json={"model": "text-embedding-test", "input": ["first", "second"]},
+    )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["object"] == "list"
+    assert payload["data"] == [
+        {"object": "embedding", "index": 0, "embedding": [0.1, 0.2]},
+        {"object": "embedding", "index": 1, "embedding": [0.3, 0.4]},
+    ]
+    assert payload["usage"] == {"prompt_tokens": 6, "total_tokens": 6}
+    assert captured["api_key"] == "sk-private-test-value"
+    assert captured["inputs"] == ["first", "second"]
+    assert captured["usage_record"] == ("user-1", connection_id, "text-embedding-test", 6)
+    assert "sk-private-test-value" not in response.text
+
+
+def test_embeddings_endpoint_is_scoped_to_connection_owner(api_context):
+    client, _, _, app = api_context
+    created = _create_openai_connection(client)
+    connection_id = created.json()["id"]
+    app.dependency_overrides[get_current_user] = lambda: User(
+        id="different-user", email="different@example.test"
+    )
+
+    response = client.post(
+        f"/api/workspace/connections/{connection_id}/embeddings",
+        json={"model": "embed-test", "input": "private text"},
+    )
+    assert response.status_code == 404
+
+
+def test_embeddings_endpoint_rejects_oversized_batches(api_context):
+    client, _, _, _ = api_context
+    created = _create_openai_connection(client)
+    connection_id = created.json()["id"]
+    response = client.post(
+        f"/api/workspace/connections/{connection_id}/embeddings",
+        json={"model": "embed-test", "input": ["text"] * 65},
+    )
+    assert response.status_code == 422
