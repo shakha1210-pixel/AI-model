@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import math
-from typing import Generator
+from typing import Generator, Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -27,6 +27,11 @@ class EmbeddingsCreate(BaseModel):
     model: str = Field(min_length=1, max_length=160)
     input: str | list[str]
     dimensions: int | None = Field(default=None, ge=1, le=8192)
+    task_type: Literal[
+        "RETRIEVAL_QUERY", "RETRIEVAL_DOCUMENT", "SEMANTIC_SIMILARITY",
+        "CLASSIFICATION", "CLUSTERING", "QUESTION_ANSWERING",
+        "FACT_VERIFICATION", "CODE_RETRIEVAL_QUERY",
+    ] | None = None
 
     @field_validator("input")
     @classmethod
@@ -78,6 +83,12 @@ async def create_embeddings(
         except ProviderEndpointError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from None
 
+    if payload.task_type is not None and connection.provider_id != "google":
+        raise HTTPException(
+            status_code=422,
+            detail="task_type is currently supported only by Google Gemini embeddings",
+        )
+
     adapter = get_provider_adapter(connection.provider_id)
     embed = getattr(adapter, "embed", None)
     if embed is None:
@@ -87,7 +98,10 @@ async def create_embeddings(
     model = payload.model.strip()
     try:
         result = await embed(
-            EmbeddingRequest(model=model, inputs=inputs, dimensions=payload.dimensions),
+            EmbeddingRequest(
+                model=model, inputs=inputs, dimensions=payload.dimensions,
+                task_type=payload.task_type,
+            ),
             api_key=api_key,
             base_url=base_url,
         )

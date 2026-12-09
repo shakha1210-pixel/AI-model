@@ -33,6 +33,7 @@ class EmbeddingRequest:
     model: str
     inputs: list[str]
     dimensions: int | None = None
+    task_type: str | None = None
 
 
 @dataclass(frozen=True)
