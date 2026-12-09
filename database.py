@@ -104,6 +104,19 @@ class ChatSession(Base):
     )
 
 
+class SessionPreference(Base):
+    """Per-session title and organization metadata; separate table keeps old sessions intact."""
+
+    __tablename__ = "session_preferences"
+
+    session_id = Column(String, ForeignKey("sessions.id", ondelete="CASCADE"), primary_key=True)
+    user_id = Column(String, ForeignKey("users.id", ondelete="CASCADE"), nullable=True, index=True)
+    title = Column(String(120), nullable=True)
+    is_pinned = Column(Boolean, nullable=False, default=False, server_default=text("false"))
+    is_archived = Column(Boolean, nullable=False, default=False, server_default=text("false"))
+    updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow, nullable=False)
+
+
 class Project(Base):
     """Loyiha (project) — suhbatlarni va fayllarni guruhlaydigan papka.
     Har bir loyiha bitta foydalanuvchiga tegishli (ENABLE_AUTH+ENABLE_DATABASE
@@ -316,39 +329,78 @@ def list_messages(session_id: str) -> list[dict]:
         return [{"role": r.role, "content": r.content, "image_url": r.image_url} for r in rows]
 
 
-def list_sessions(user_id: str | None = None) -> list[dict]:
-    """Sessiyalarni (eng yangisi birinchi) va har biri uchun qisqa preview
-    matnini qaytaradi. user_id berilsa, FAQAT o'sha foydalanuvchiga tegishli
-    sessiyalar qaytariladi — aks holda (ENABLE_AUTH=false) barcha anonim
-    sessiyalar ko'rinadi, bu faqat demo/mehmon rejimida qabul qilinadi.
-    Loyihaga biriktirilgan sessiyalar uchun project_id/project_name ham
-    qaytariladi (yon paneldagi loyiha yorlig'i uchun)."""
+def list_sessions(user_id: str | None = None, include_archived: bool = False) -> list[dict]:
+    """Return sessions for one owner, enriched with saved title/pin/archive metadata."""
     with SessionLocal() as db:
         query = db.query(ChatSession)
         if user_id is not None:
             query = query.filter(ChatSession.user_id == user_id)
         sessions = query.order_by(ChatSession.boshlangan_vaqt.desc()).all()
+        session_ids = [session.id for session in sessions]
+        preferences = {
+            pref.session_id: pref
+            for pref in db.query(SessionPreference).filter(
+                SessionPreference.session_id.in_(session_ids)
+            ).all()
+        } if session_ids else {}
         project_names = {p.id: p.nomi for p in db.query(Project).all()}
         result = []
-        for s in sessions:
+        for session in sessions:
+            pref = preferences.get(session.id)
+            archived = bool(pref.is_archived) if pref else False
+            if archived and not include_archived:
+                continue
             first_user_msg = (
                 db.query(ChatMessage)
-                .filter(ChatMessage.session_id == s.id, ChatMessage.role == "user")
+                .filter(ChatMessage.session_id == session.id, ChatMessage.role == "user")
                 .order_by(ChatMessage.vaqt)
                 .first()
             )
-            preview = (first_user_msg.content[:60] if first_user_msg else "Bo'sh suhbat")
+            preview = first_user_msg.content[:60] if first_user_msg else "Bo'sh suhbat"
             result.append({
-                "id": s.id,
+                "id": session.id,
                 "preview": preview,
-                "project_id": s.project_id,
-                "project_name": project_names.get(s.project_id) if s.project_id else None,
+                "title": pref.title if pref else None,
+                "is_pinned": bool(pref.is_pinned) if pref else False,
+                "is_archived": archived,
+                "project_id": session.project_id,
+                "project_name": project_names.get(session.project_id) if session.project_id else None,
             })
+        result.sort(key=lambda item: item["is_pinned"], reverse=True)
         return result
+
+
+def update_session_preferences(session_id: str, user_id: str | None, changes: dict) -> dict:
+    """Update only explicitly supplied session metadata after checking ownership."""
+    allowed = {"title", "is_pinned", "is_archived"}
+    if not changes or set(changes) - allowed:
+        raise ValueError("invalid_session_update")
+    with SessionLocal() as db:
+        session = db.get(ChatSession, session_id)
+        if session is None:
+            raise LookupError("session_not_found")
+        if session.user_id != user_id:
+            raise PermissionError("session_access_denied")
+        pref = db.get(SessionPreference, session_id)
+        if pref is None:
+            pref = SessionPreference(session_id=session_id, user_id=user_id)
+            db.add(pref)
+        for key, value in changes.items():
+            setattr(pref, key, value)
+        pref.updated_at = datetime.datetime.utcnow()
+        db.commit()
+        db.refresh(pref)
+        return {
+            "session_id": session_id,
+            "title": pref.title,
+            "is_pinned": bool(pref.is_pinned),
+            "is_archived": bool(pref.is_archived),
+        }
 
 
 def delete_session(session_id: str) -> None:
     with SessionLocal() as db:
+        db.query(SessionPreference).filter(SessionPreference.session_id == session_id).delete()
         db.query(ChatMessage).filter(ChatMessage.session_id == session_id).delete()
         db.query(ChatSession).filter(ChatSession.id == session_id).delete()
         db.commit()

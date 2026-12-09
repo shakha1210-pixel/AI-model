@@ -12,6 +12,10 @@ const statusEl = document.getElementById("status");
 const sendButton = document.getElementById("send-button");
 const thinkingButton = document.getElementById("thinking-button");
 const sessionListEl = document.getElementById("session-list");
+const sessionSearchEl = document.getElementById("session-search");
+const sessionArchiveToggle = document.getElementById("session-archive-toggle");
+let cachedSessions = [];
+let showArchivedSessions = false;
 const rateLimitBadge = document.getElementById("rate-limit-badge");
 const fileInput = document.getElementById("file-input");
 const attachButton = document.getElementById("attach-button");
@@ -97,70 +101,120 @@ async function loadHistory() {
 async function loadSessions() {
   if (!sessionListEl) return;
   try {
-    const res = await authFetch("/sessions");
+    const res = await authFetch(`/sessions?include_archived=${showArchivedSessions}`);
     if (!res.ok) throw new Error();
     const data = await res.json();
-    renderSessions(data.sessions || []);
+    cachedSessions = data.sessions || [];
+    renderSessions(cachedSessions);
   } catch {
     sessionListEl.innerHTML = '<p class="sidebar__sessions-empty">yuklab bo\'lmadi</p>';
   }
 }
 
 function renderSessions(sessions) {
+  if (!sessionListEl) return;
   const activeId = getSessionId();
-  if (sessions.length === 0) {
-    sessionListEl.innerHTML = '<p class="sidebar__sessions-empty">hali suhbat yo\'q</p>';
+  const term = (sessionSearchEl?.value || "").trim().toLocaleLowerCase();
+  const visible = sessions.filter((s) => {
+    const haystack = [s.title, s.preview, s.project_name].filter(Boolean).join(" ").toLocaleLowerCase();
+    return !term || haystack.includes(term);
+  });
+  if (visible.length === 0) {
+    sessionListEl.innerHTML = '<p class="sidebar__sessions-empty">mos suhbat topilmadi</p>';
     return;
   }
   sessionListEl.innerHTML = "";
-  for (const s of sessions) {
+  for (const s of visible) {
     const item = document.createElement("div");
     item.className = "session-item" + (s.id === activeId ? " is-active" : "");
 
     const text = document.createElement("button");
     text.type = "button";
     text.className = "session-item__text";
-    text.title = s.preview;
-
+    text.title = s.title || s.preview || "";
     const preview = document.createElement("span");
     preview.className = "session-item__preview";
-    preview.textContent = s.preview || "Bo'sh suhbat";
+    preview.textContent = (s.is_pinned ? "★ " : "") + (s.title || s.preview || "Bo'sh suhbat");
     text.appendChild(preview);
-
     if (s.project_name) {
       const tag = document.createElement("span");
       tag.className = "session-item__project-tag";
       tag.textContent = s.project_name;
       text.appendChild(tag);
     }
-
     text.addEventListener("click", () => {
       localStorage.setItem("session_id", s.id);
       window.location.reload();
     });
 
+    const actions = document.createElement("div");
+    actions.className = "session-item__actions";
+    const addAction = (label, title, handler, className = "") => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "session-item__action " + className;
+      button.textContent = label;
+      button.title = title;
+      button.setAttribute("aria-label", title);
+      button.addEventListener("click", async (event) => {
+        event.stopPropagation();
+        await handler();
+      });
+      actions.appendChild(button);
+    };
+    const update = async (changes) => {
+      const response = await authFetch(`/sessions/${encodeURIComponent(s.id)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(changes),
+      });
+      if (!response.ok) throw new Error("Suhbatni yangilab bo'lmadi.");
+      await loadSessions();
+    };
+    addAction("✎", "Nomini o'zgartirish", async () => {
+      const next = window.prompt("Yangi suhbat nomi:", s.title || s.preview || "");
+      if (next === null) return;
+      try { await update({ title: next.trim() || null }); }
+      catch (error) { window.alert(error.message); }
+    });
+    addAction(s.is_pinned ? "★" : "☆", s.is_pinned ? "Mahkamlashni bekor qilish" : "Mahkamlash", async () => {
+      try { await update({ is_pinned: !s.is_pinned }); }
+      catch (error) { window.alert(error.message); }
+    });
+    addAction(s.is_archived ? "↩" : "▣", s.is_archived ? "Arxivdan chiqarish" : "Arxivlash", async () => {
+      try { await update({ is_archived: !s.is_archived }); }
+      catch (error) { window.alert(error.message); }
+    });
     const del = document.createElement("button");
     del.type = "button";
     del.className = "session-item__del";
     del.setAttribute("aria-label", "Sessiyani o'chirish");
-    del.innerHTML = '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2m3 0v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6h14z"/></svg>';
-    del.addEventListener("click", async (e) => {
-      e.stopPropagation();
+    del.textContent = "×";
+    del.addEventListener("click", async (event) => {
+      event.stopPropagation();
+      if (!window.confirm("Bu suhbatni butunlay o'chirasizmi?")) return;
       try {
-        await authFetch(`/sessions/${encodeURIComponent(s.id)}`, { method: "DELETE" });
-      } catch {
-        /* server javob bermasa ham UI'dan olib tashlaymiz */
-      }
-      if (s.id === activeId) localStorage.removeItem("session_id");
-      loadSessions();
-      if (s.id === activeId) window.location.reload();
+        const response = await authFetch(`/sessions/${encodeURIComponent(s.id)}`, { method: "DELETE" });
+        if (!response.ok) throw new Error("Suhbatni o'chirib bo'lmadi.");
+        if (s.id === activeId) localStorage.removeItem("session_id");
+        await loadSessions();
+        if (s.id === activeId) window.location.reload();
+      } catch (error) { window.alert(error.message); }
     });
-
     item.appendChild(text);
+    item.appendChild(actions);
     item.appendChild(del);
     sessionListEl.appendChild(item);
   }
 }
+
+sessionSearchEl?.addEventListener("input", () => renderSessions(cachedSessions));
+sessionArchiveToggle?.addEventListener("click", () => {
+  showArchivedSessions = !showArchivedSessions;
+  sessionArchiveToggle.setAttribute("aria-pressed", String(showArchivedSessions));
+  sessionArchiveToggle.textContent = showArchivedSessions ? "Faol suhbatlar" : "Arxiv";
+  loadSessions();
+});
 
 /* ---------------------------------------------------------------------
    "Chuqur o'ylash" rejimi (input yonidagi alohida tugma)

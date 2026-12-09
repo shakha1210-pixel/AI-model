@@ -165,6 +165,7 @@ if ENABLE_DATABASE:
         list_messages,
         list_sessions,
         save_message,
+        update_session_preferences,
     )
 
     init_db()
@@ -176,6 +177,7 @@ else:
 
     _memory_sessions: dict[str, list[dict]] = {}
     _memory_session_order: list[str] = []  # eng yangisi oxirida
+    _memory_session_preferences: dict[str, dict] = {}
 
     def get_or_create_session(
         session_id: str | None, user_id: str | None = None, project_id: str | None = None
@@ -197,17 +199,46 @@ else:
     def list_messages(session_id: str) -> list[dict]:
         return _memory_sessions.get(session_id, [])
 
-    def list_sessions() -> list[dict]:
+    def list_sessions(include_archived: bool = False) -> list[dict]:
         result = []
         for sid in reversed(_memory_session_order):
             msgs = _memory_sessions.get(sid, [])
             first_user = next((m["content"] for m in msgs if m["role"] == "user"), None)
-            preview = (first_user[:60] if first_user else "Bo'sh suhbat")
-            result.append({"id": sid, "preview": preview})
+            preview = first_user[:60] if first_user else "Bo'sh suhbat"
+            pref = _memory_session_preferences.get(sid, {})
+            archived = bool(pref.get("is_archived", False))
+            if archived and not include_archived:
+                continue
+            result.append({
+                "id": sid,
+                "preview": preview,
+                "title": pref.get("title"),
+                "is_pinned": bool(pref.get("is_pinned", False)),
+                "is_archived": archived,
+            })
+        result.sort(key=lambda item: item["is_pinned"], reverse=True)
         return result
+
+    def update_session_preferences(session_id: str, user_id: str | None, changes: dict) -> dict:
+        if session_id not in _memory_sessions:
+            raise LookupError("session_not_found")
+        allowed = {"title", "is_pinned", "is_archived"}
+        if not changes or set(changes) - allowed:
+            raise ValueError("invalid_session_update")
+        pref = _memory_session_preferences.setdefault(
+            session_id, {"title": None, "is_pinned": False, "is_archived": False}
+        )
+        pref.update(changes)
+        return {
+            "session_id": session_id,
+            "title": pref["title"],
+            "is_pinned": bool(pref["is_pinned"]),
+            "is_archived": bool(pref["is_archived"]),
+        }
 
     def delete_session(session_id: str) -> None:
         _memory_sessions.pop(session_id, None)
+        _memory_session_preferences.pop(session_id, None)
         if session_id in _memory_session_order:
             _memory_session_order.remove(session_id)
 
@@ -1038,12 +1069,18 @@ async def history(
 
 
 @app.get("/sessions")
-async def sessions(user_id: str | None = Depends(current_user_id)) -> dict:
+async def sessions(
+    include_archived: bool = False,
+    user_id: str | None = Depends(current_user_id),
+) -> dict:
     # ENABLE_AUTH yoqilgan bo'lsa, faqat joriy foydalanuvchining o'z
     # sessiyalari qaytariladi (login qilinmagan bo'lsa — bo'sh ro'yxat).
     if ENABLE_AUTH:
-        return {"sessions": list_sessions(user_id=user_id) if user_id else []}
-    return {"sessions": list_sessions()}
+        return {
+            "sessions": list_sessions(user_id=user_id, include_archived=include_archived)
+            if user_id else []
+        }
+    return {"sessions": list_sessions(include_archived=include_archived)}
 
 
 @app.delete("/sessions/{session_id}")
@@ -1053,6 +1090,39 @@ async def delete_session_endpoint(
     _assert_session_access(session_id, user_id)
     delete_session(session_id)
     return {"status": "ok"}
+
+
+class SessionUpdateRequest(BaseModel):
+    title: str | None = Field(None, max_length=120)
+    is_pinned: bool | None = None
+    is_archived: bool | None = None
+
+
+@app.patch("/sessions/{session_id}")
+async def update_session_endpoint(
+    session_id: str,
+    payload: SessionUpdateRequest,
+    user_id: str | None = Depends(current_user_id),
+) -> dict:
+    if ENABLE_AUTH:
+        owner = get_session_owner(session_id)
+        if owner is None:
+            raise HTTPException(status_code=404, detail="Sessiya topilmadi")
+        if owner != user_id:
+            raise HTTPException(status_code=403, detail="Bu sessiyaga kirish huquqingiz yo'q")
+    changes = {key: getattr(payload, key) for key in payload.model_fields_set}
+    if "title" in changes and changes["title"] is not None:
+        changes["title"] = changes["title"].strip() or None
+    if any(key in changes and changes[key] is None for key in ("is_pinned", "is_archived")):
+        raise HTTPException(status_code=400, detail="Pin va arxiv qiymatlari true yoki false bo'lishi kerak")
+    try:
+        return update_session_preferences(session_id, user_id, changes)
+    except LookupError:
+        raise HTTPException(status_code=404, detail="Sessiya topilmadi")
+    except PermissionError:
+        raise HTTPException(status_code=403, detail="Bu sessiyaga kirish huquqingiz yo'q")
+    except ValueError:
+        raise HTTPException(status_code=400, detail="O'zgartirish uchun maydon ko'rsating")
 
 
 # ---------------------------------------------------------------------------
