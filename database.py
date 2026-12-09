@@ -210,7 +210,7 @@ class VectorSpace(Base):
     __tablename__ = "vector_spaces"
     __table_args__ = (
         UniqueConstraint(
-            "user_id", "provider_connection_id", "model_id", "dimensions", "task_type",
+            "user_id", "provider_connection_id", "model_id", "dimensions", "task_type", "input_type",
             name="uq_vector_space_identity",
         ),
     )
@@ -224,6 +224,7 @@ class VectorSpace(Base):
     model_id = Column(String(160), nullable=False)
     dimensions = Column(Integer, nullable=False)
     task_type = Column(String(40), nullable=False, default="DEFAULT", server_default="DEFAULT")
+    input_type = Column(String(16), nullable=False, default="DEFAULT", server_default="DEFAULT")
     created_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False)
     updated_at = Column(
         DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow, nullable=False

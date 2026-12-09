@@ -34,6 +34,7 @@ def _public_space(space: VectorSpace) -> dict:
         "model_id": space.model_id,
         "dimensions": space.dimensions,
         "task_type": None if space.task_type == "DEFAULT" else space.task_type,
+        "input_type": None if space.input_type == "DEFAULT" else space.input_type,
         "created_at": space.created_at.isoformat() if space.created_at else None,
         "updated_at": space.updated_at.isoformat() if space.updated_at else None,
     }
@@ -48,9 +49,11 @@ def register_vector_space(
     model_id: str,
     dimensions: int,
     task_type: str | None,
+    input_type: str | None,
 ) -> dict:
     """Idempotently register the actual vector shape returned by a provider."""
     normalized_task = task_type or "DEFAULT"
+    normalized_input = input_type or "DEFAULT"
     space = (
         db.query(VectorSpace)
         .filter(
@@ -59,6 +62,7 @@ def register_vector_space(
             VectorSpace.model_id == model_id,
             VectorSpace.dimensions == dimensions,
             VectorSpace.task_type == normalized_task,
+            VectorSpace.input_type == normalized_input,
         )
         .first()
     )
@@ -71,6 +75,7 @@ def register_vector_space(
             model_id=model_id,
             dimensions=dimensions,
             task_type=normalized_task,
+            input_type=normalized_input,
             created_at=now,
             updated_at=now,
         )

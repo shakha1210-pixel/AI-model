@@ -32,7 +32,7 @@ def test_fresh_database_upgrade_and_downgrade_are_safe(tmp_path, monkeypatch):
         assert "alembic_version" in tables
         assert connection.execute(
             "SELECT version_num FROM alembic_version"
-        ).fetchone()[0] == "0003_vector_space_registry"
+        ).fetchone()[0] == "0004_embedding_input_type"
     finally:
         connection.close()
 

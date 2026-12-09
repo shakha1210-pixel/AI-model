@@ -284,6 +284,11 @@ class OpenAICompatibleAdapter:
     async def embed(self, request: EmbeddingRequest, *, api_key: str,
                     base_url: str | None = None) -> EmbeddingResult:
         """Create vectors through an OpenAI-compatible /embeddings endpoint."""
+        if request.input_type is not None and request.input_type not in {"query", "passage"}:
+            raise ProviderAdapterError(
+                "Embedding input_type must be 'query' or 'passage'",
+                provider=self.provider_id,
+            )
         if request.task_type is not None:
             raise ProviderAdapterError(
                 "Task types are not supported by this OpenAI-compatible embeddings adapter",
@@ -297,6 +302,8 @@ class OpenAICompatibleAdapter:
         }
         if request.dimensions is not None:
             payload["dimensions"] = request.dimensions
+        if request.input_type is not None:
+            payload["input_type"] = request.input_type
         try:
             async with httpx.AsyncClient(timeout=self.timeout, transport=self._transport) as client:
                 response = await client.post(url, headers=self._headers(api_key), json=payload)

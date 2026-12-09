@@ -5,7 +5,7 @@ import math
 from typing import Generator, Literal
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from sqlalchemy.orm import Session
 
 from auth import get_current_user
@@ -28,11 +28,18 @@ class EmbeddingsCreate(BaseModel):
     model: str = Field(min_length=1, max_length=160)
     input: str | list[str]
     dimensions: int | None = Field(default=None, ge=1, le=8192)
+    input_type: Literal["query", "passage"] | None = None
     task_type: Literal[
         "RETRIEVAL_QUERY", "RETRIEVAL_DOCUMENT", "SEMANTIC_SIMILARITY",
         "CLASSIFICATION", "CLUSTERING", "QUESTION_ANSWERING",
         "FACT_VERIFICATION", "CODE_RETRIEVAL_QUERY",
     ] | None = None
+
+    @model_validator(mode="after")
+    def validate_embedding_hints(self) -> "EmbeddingsCreate":
+        if self.input_type is not None and self.task_type is not None:
+            raise ValueError("input_type and task_type cannot be used together")
+        return self
 
     @field_validator("input")
     @classmethod
@@ -84,6 +91,12 @@ async def create_embeddings(
         except ProviderEndpointError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from None
 
+    if payload.input_type is not None and provider.api_style != "openai":
+        raise HTTPException(
+            status_code=422,
+            detail="input_type is supported only by OpenAI-compatible embeddings providers",
+        )
+
     if payload.task_type is not None and connection.provider_id != "google":
         raise HTTPException(
             status_code=422,
@@ -102,6 +115,7 @@ async def create_embeddings(
             EmbeddingRequest(
                 model=model, inputs=inputs, dimensions=payload.dimensions,
                 task_type=payload.task_type,
+                input_type=payload.input_type,
             ),
             api_key=api_key,
             base_url=base_url,

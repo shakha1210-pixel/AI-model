@@ -405,6 +405,7 @@ def test_successful_embedding_registers_actual_vector_space_and_is_idempotent(ap
         assert response.status_code == 200
         assert response.json()["vector_space"]["dimensions"] == 3
         assert response.json()["vector_space"]["task_type"] is None
+        assert response.json()["vector_space"]["input_type"] is None
 
     with TestingSession() as db:
         rows = db.query(VectorSpace).filter_by(user_id=user.id).all()
@@ -471,3 +472,63 @@ def test_deleting_provider_connection_removes_its_vector_space_metadata(api_cont
         assert db.query(VectorSpace).filter_by(
             provider_connection_id=connection_id
         ).count() == 0
+
+
+
+def test_embeddings_endpoint_forwards_input_type_and_tracks_distinct_spaces(api_context, monkeypatch):
+    client, TestingSession, user, _ = api_context
+    created = _create_openai_connection(client)
+    connection_id = created.json()["id"]
+    captured = []
+
+    class FakeEmbeddingAdapter:
+        async def embed(self, request, *, api_key, base_url=None):
+            captured.append(request.input_type)
+            return EmbeddingResult(
+                model=request.model, provider="openai", embeddings=[[0.1, 0.2, 0.3]],
+                usage=Usage(input_tokens=2, total_tokens=2),
+            )
+
+    class FakeUsageStore:
+        async def record(self, *args, **kwargs):
+            return None
+
+    monkeypatch.setattr(embeddings_api, "get_provider_adapter", lambda provider_id: FakeEmbeddingAdapter())
+    monkeypatch.setattr(embeddings_api, "get_usage_store", lambda: FakeUsageStore())
+
+    for input_type in ("query", "passage"):
+        response = client.post(
+            f"/api/workspace/connections/{connection_id}/embeddings",
+            json={"model": "asymmetric-embed", "input": "hello", "input_type": input_type},
+        )
+        assert response.status_code == 200
+        assert response.json()["vector_space"]["input_type"] == input_type
+
+    assert captured == ["query", "passage"]
+    with TestingSession() as db:
+        spaces = db.query(VectorSpace).filter_by(user_id=user.id, model_id="asymmetric-embed").all()
+        assert {space.input_type for space in spaces} == {"query", "passage"}
+        assert len(spaces) == 2
+
+
+def test_embeddings_endpoint_rejects_conflicting_hints(api_context):
+    client, _, _, _ = api_context
+    created = _create_openai_connection(client)
+    response = client.post(
+        f"/api/workspace/connections/{created.json()['id']}/embeddings",
+        json={"model": "embed-test", "input": "hello", "input_type": "query", "task_type": "RETRIEVAL_QUERY"},
+    )
+    assert response.status_code == 422
+
+
+def test_gemini_connection_rejects_input_type(api_context):
+    client, _, _, _ = api_context
+    created = client.post(
+        "/api/workspace/connections",
+        json={"provider_id": "google", "display_name": "Gemini", "api_key": "gemini-key"},
+    )
+    response = client.post(
+        f"/api/workspace/connections/{created.json()['id']}/embeddings",
+        json={"model": "gemini-embedding-001", "input": "hello", "input_type": "query"},
+    )
+    assert response.status_code == 422

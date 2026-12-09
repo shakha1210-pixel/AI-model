@@ -240,6 +240,11 @@ class GoogleGeminiAdapter:
         base_url: str | None = None,
     ) -> EmbeddingResult:
         """Create native Gemini embeddings with batchEmbedContents."""
+        if request.input_type is not None:
+            raise ProviderAdapterError(
+                "input_type is not supported by Google Gemini embeddings",
+                provider=self.provider_id,
+            )
         if not request.inputs or any(
             not isinstance(item, str) or not item.strip() for item in request.inputs
         ):
