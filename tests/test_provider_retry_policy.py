@@ -75,3 +75,31 @@ async def test_openai_adapter_exposes_bounded_retry_hint_without_error_body_or_s
     assert raised.value.retry_after_seconds == 4
     assert secret not in str(raised.value)
     assert secret not in repr(raised.value)
+
+
+
+@pytest.mark.parametrize(
+    ("status_code", "expected"),
+    [
+        (400, False),
+        (401, False),
+        (402, True),
+        (403, False),
+        (404, True),
+        (405, True),
+        (408, True),
+        (409, True),
+        (410, True),
+        (413, True),
+        (422, True),
+        (425, True),
+        (429, True),
+        (500, True),
+        (503, True),
+        (None, False),
+    ],
+)
+def test_fallback_error_classification_matches_safe_provider_route_policy(status_code, expected):
+    from workspace.routing.retry import is_fallback_eligible_status
+
+    assert is_fallback_eligible_status(status_code) is expected
