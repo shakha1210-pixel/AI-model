@@ -1,30 +1,14 @@
-"""
-tools.py — Claude uchun "tool use" (funksiya chaqirish) imkoniyati
+"""Claude tool-use integratsiyalari.
 
-Bu fayl loyihani "Replit-agent"ga o'xshatuvchi eng muhim kengaytma: Claude'ga
-kod yozish VA uni ijro etish imkoniyatini beradi. Yoqish uchun main.py yoki
-.env faylida ENABLE_TOOLS=true qiling.
-
-!!! XAVFSIZLIK OGOHLANTIRISHI !!!
-Quyidagi run_python_code() funksiyasi hozircha faqat DEMO/O'QUV maqsadida
-yozilgan — u kodni to'g'ridan-to'g'ri shu serverning o'zida ishga tushiradi.
-Bu ISHLAB CHIQARISH (production) uchun XAVFSIZ EMAS: foydalanuvchi
-serverning fayllarini o'chirishi, tarmoqqa so'rov yuborishi yoki boshqa
-zararli amallarni bajarishi mumkin.
-
-Productionga chiqarishdan oldin quyidagilardan birini TANLASHINGIZ SHART:
-  1. Docker konteynerida tarmoqsiz, vaqtinchalik muhitda ishga tushirish
-  2. Hostlangan sandbox xizmati (masalan E2B.dev, Modal, Piston)
-  3. gVisor / Firecracker kabi izolyatsiya texnologiyasi
-
-Qaysi variantni tanlaganingizni shu faylga izoh qilib yozib qo'ying —
-batafsil: bir papka tepadagi TOLDIRILISHI-KERAK-BOLGAN-ROYXAT.txt.
+Foydalanuvchi Python kodini bajarish xavfsiz sandbox mavjud bo'lmagani uchun
+atayin o'chirilgan. run_python_code faqat fail-closed javob qaytaradi.
+GitHub, Google Docs, loyiha fayllari va hamkor model tool'lari alohida
+bayroqlar orqali yoqiladi.
 """
 
 import json
 import logging
 import os
-import re
 
 import httpx
 
@@ -36,74 +20,24 @@ audit_logger = logging.getLogger("agent.tools.audit")
 # bu modul foydalanuvchi kodini hech qachon subprocess'da bajarmaydi.
 CODE_EXECUTION_AVAILABLE = False
 
-# 2-QATLAM HIMOYA: aniq zararli/xavfli chaqiruvlarni oldindan bloklovchi
-# oddiy naqsh-ro'yxati. BU YAGONA HIMOYA EMAS — sandbox/konteyner ASOSIY
-# himoya bo'lishi kerak (fayl boshidagi ogohlantirishga qarang). Bu faqat
-# aniq va shubhasiz xavfli chaqiruvlarni ("qo'shimcha to'siq" sifatida)
-# ushlab qoladi; ataylab yashiringan (obfuskatsiya) chetlab o'tishlarga
-# qarshi kafolat bermaydi.
-_BLOCKED_PATTERNS = [
-    r"\bos\.system\s*\(",
-    r"\bsubprocess\.",
-    r"\bshutil\.rmtree\s*\(",
-    r"\bsocket\.",
-    r"__import__\s*\(\s*['\"]os['\"]\s*\)\s*\.\s*(remove|rmdir|system)",
-    r"\bctypes\.",
-    r"\bopen\s*\([^)]*['\"]\/etc\/",
-    r"\bopen\s*\([^)]*['\"]\.\.[\\/]",
-]
-_COMPILED_BLOCKED = [re.compile(p) for p in _BLOCKED_PATTERNS]
-
-
-def _static_precheck(code: str) -> str | None:
-    """Kod ishga tushirilishidan oldin aniq xavfli naqshlarni qidiradi.
-    Muammo topilsa — sabab satrini, aks holda None qaytaradi."""
-    for pattern in _COMPILED_BLOCKED:
-        if pattern.search(code):
-            return pattern.pattern
-    return None
-
 # main.py dagi bilan bir xil sozlamalar (aylanma import'dan qochish uchun
 # takrorlangan — kelajakda umumiy config.py fayliga chiqarish mumkin).
 ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY", "")
 CLAUDE_MODEL = os.getenv("CLAUDE_MODEL", "claude-sonnet-4-5-20250929")
 CLAUDE_SYSTEM_PROMPT = (
-    "Siz tajribali dasturchi yordamchisisiz. Kerak bo'lganda run_python_code "
-    "tool'idan foydalanib yozgan kodingizni sinab ko'ring, github_* tool'lari "
+    "Siz tajribali dasturchi yordamchisisiz. github_* tool'lari "
     "orqali (agar mavjud bo'lsa) GitHub repositoriylari bilan, google_docs_* "
     "tool'lari orqali (agar mavjud bo'lsa) Google Docs hujjatlari bilan, "
     "project_* tool'lari orqali (agar mavjud bo'lsa) joriy suhbat biriktirilgan "
     "loyiha papkasidagi fayllar bilan ishlang. Agar mavjud bo'lsa, "
     "ask_gemini tool'idan qisqa fikr/g'oya uchun, generate_image tool'idan "
-    "esa loyihaga kerakli tasvir (logotip, ikonka, banner) generatsiya "
-    "qilish uchun ham foydalanishingiz mumkin — bularni o'zingiz mustaqil "
-    "hal qilib, mos vaziyatda chaqiring, foydalanuvchidan alohida so'ramang. "
-    "Natijasini foydalanuvchiga u yozgan tilda tushuntiring (masalan, "
-    "ruscha yozsa ruscha, inglizcha yozsa inglizcha javob bering); til "
-    "aniq bo'lmasa, o'zbek tilida javob bering."
+    "esa loyihaga kerakli tasvir generatsiya qilish uchun foydalaning. "
+    "Natijasini foydalanuvchiga u yozgan tilda tushuntiring; til aniq bo'lmasa, "
+    "o'zbek tilida javob bering."
 )
-
-RUN_PYTHON_TOOL = [
-    {
-        "name": "run_python_code",
-        "description": (
-            "Berilgan Python kodini ishga tushiradi va uning konsol chiqishini "
-            "(stdout/stderr) qaytaradi. Foydalanuvchi kodni sinab ko'rishni "
-            "so'raganda yoki natijani tekshirish kerak bo'lganda ishlating."
-        ),
-        "input_schema": {
-            "type": "object",
-            "properties": {
-                "code": {"type": "string", "description": "Ishga tushiriladigan Python kodi"},
-            },
-            "required": ["code"],
-        },
-    }
-]
 
 # main.py dagi bilan bir xil bayroqlar (aylanma import'dan qochish uchun
 # takrorlangan) — qaysi tool'lar Claude'ga taqdim etilishini belgilaydi.
-ENABLE_TOOLS = os.getenv("ENABLE_TOOLS", "false").lower() == "true"
 ENABLE_GITHUB_TOOL = os.getenv("ENABLE_GITHUB_TOOL", "false").lower() == "true"
 ENABLE_GOOGLE_DOCS_TOOL = os.getenv("ENABLE_GOOGLE_DOCS_TOOL", "false").lower() == "true"
 ENABLE_PROJECT_FILES_TOOL = os.getenv("ENABLE_PROJECT_FILES_TOOL", "false").lower() == "true"
