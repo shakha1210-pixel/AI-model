@@ -26,6 +26,7 @@
     google: "gemini-2.5-flash",
     openrouter: "openai/gpt-4.1-mini",
     custom_openai: "",
+    freellmapi: "",
   };
 
   function setStatus(element, message, kind) {
@@ -41,7 +42,8 @@
   }
 
   function updateBaseUrlVisibility() {
-    const isCustom = providerSelect.value === "custom_openai";
+    const selectedOption = providerSelect.options[providerSelect.selectedIndex];
+    const isCustom = selectedOption && selectedOption.dataset.customBaseUrl === "true";
     baseUrlWrap.hidden = !isCustom;
     baseUrlInput.required = isCustom;
   }
@@ -169,7 +171,8 @@
       display_name: displayNameInput.value.trim(),
       api_key: apiKeyInput.value,
     };
-    if (providerSelect.value === "custom_openai") {
+    const selectedOption = providerSelect.options[providerSelect.selectedIndex];
+    if (selectedOption && selectedOption.dataset.customBaseUrl === "true") {
       payload.base_url = baseUrlInput.value.trim();
     }
 

@@ -220,3 +220,81 @@ def test_model_discovery_is_scoped_to_connection_owner(api_context):
     response = client.get(f"/api/workspace/connections/{connection_id}/models")
 
     assert response.status_code == 404
+
+
+def test_freellmapi_connection_requires_and_stores_safe_gateway_url(api_context, monkeypatch):
+    client, TestingSession, user, _ = api_context
+    monkeypatch.setattr(
+        connections_api,
+        "validate_public_https_base_url",
+        lambda value: value.rstrip("/"),
+    )
+    response = client.post(
+        "/api/workspace/connections",
+        json={
+            "provider_id": "freellmapi",
+            "display_name": "My FreeLLMAPI gateway",
+            "api_key": "gateway-secret",
+            "base_url": "https://llm-gateway.example.test/v1/",
+        },
+    )
+    assert response.status_code == 201
+    payload = response.json()
+    assert payload["provider_id"] == "freellmapi"
+    assert payload["base_url"] == "https://llm-gateway.example.test/v1"
+    assert "gateway-secret" not in response.text
+
+    with TestingSession() as db:
+        row = db.query(ProviderConnection).filter_by(user_id=user.id).one()
+        assert row.provider_id == "freellmapi"
+        assert decrypt_api_key(row.encrypted_api_key) == "gateway-secret"
+
+
+def test_freellmapi_connection_rejects_private_gateway_url(api_context):
+    client, _, _, _ = api_context
+    response = client.post(
+        "/api/workspace/connections",
+        json={
+            "provider_id": "freellmapi",
+            "display_name": "Unsafe local gateway",
+            "api_key": "gateway-secret",
+            "base_url": "https://127.0.0.1/v1",
+        },
+    )
+    assert response.status_code == 422
+
+
+def test_freellmapi_model_catalog_uses_saved_gateway_endpoint(api_context, monkeypatch):
+    client, _, _, _ = api_context
+    monkeypatch.setattr(
+        connections_api,
+        "validate_public_https_base_url",
+        lambda value: value.rstrip("/"),
+    )
+    created = client.post(
+        "/api/workspace/connections",
+        json={
+            "provider_id": "freellmapi",
+            "display_name": "FreeLLMAPI",
+            "api_key": "gateway-secret",
+            "base_url": "https://gateway.example.test/v1",
+        },
+    )
+    connection_id = created.json()["id"]
+    captured = {}
+
+    async def fake_catalog(provider_id, *, api_key, base_url=None):
+        captured.update(provider_id=provider_id, api_key=api_key, base_url=base_url)
+        return [ModelInfo("auto", "Automatic routing", "FreeLLMAPI")]
+
+    monkeypatch.setattr(connections_api, "list_provider_models", fake_catalog)
+    response = client.get(f"/api/workspace/connections/{connection_id}/models")
+
+    assert response.status_code == 200
+    assert response.json()["models"][0]["id"] == "auto"
+    assert captured == {
+        "provider_id": "freellmapi",
+        "api_key": "gateway-secret",
+        "base_url": "https://gateway.example.test/v1",
+    }
+    assert "gateway-secret" not in response.text

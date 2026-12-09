@@ -185,7 +185,7 @@ async def discover_connection_models(
         raise HTTPException(status_code=503, detail=str(exc)) from None
 
     base_url = connection.base_url
-    if connection.provider_id == "custom_openai":
+    if get_provider(connection.provider_id).accepts_custom_base_url:
         try:
             base_url = validate_public_https_base_url(base_url or "")
         except ProviderEndpointError as exc:
@@ -251,7 +251,7 @@ async def test_connection(
     # reduces SSRF exposure; production still needs an outbound egress policy
     # to prevent DNS rebinding between validation and the HTTP connection.
     base_url = connection.base_url
-    if connection.provider_id == "custom_openai":
+    if get_provider(connection.provider_id).accepts_custom_base_url:
         try:
             base_url = validate_public_https_base_url(base_url or "")
         except ProviderEndpointError as exc:
