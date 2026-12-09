@@ -61,9 +61,9 @@ The queue message should be small and contain no user identity, source text, bea
   "payload_sha256": "hex-digest",
   "capability": {
     "key_id": "worker-key-version",
-    "issued_at": "RFC3339 timestamp",
-    "expires_at": "RFC3339 timestamp",
-    "nonce": "random-one-time-value",
+    "issued_at": 1800000000,
+    "expires_at": 1800000060,
+    "nonce": "base64url-encoded-32-random-bytes",
     "audience": "sandbox-worker",
     "permissions": ["claim", "read_payload", "write_result"],
     "signature": "base64url-hmac"
@@ -71,7 +71,7 @@ The queue message should be small and contain no user identity, source text, bea
 }
 ```
 
-This is a design example, not an implemented schema. The capability is a short-lived, narrowly scoped proof that the API authorized this exact job reference. It must be signed over a deterministic canonical representation including the protocol version, job ID, payload digest, audience, permissions, timestamps, nonce, and key ID. Use constant-time signature comparison, strict parsing, key rotation, and a small maximum clock skew.
+This is a design example, not an implemented schema. Capability timestamps are integer Unix seconds in UTC; booleans, strings, and fractional values are invalid. The nonce is 32 cryptographically random bytes encoded as unpadded base64url (43 characters). The HMAC-SHA256 signature is also unpadded base64url (43 characters). The current standalone verifier in `sandbox/runner/protocol.py` validates this envelope shape, but is not connected to API, queue, or worker traffic. The capability is a short-lived, narrowly scoped proof that the API authorized this exact job reference. It must be signed over a deterministic canonical representation including the protocol version, job ID, payload digest, audience, permissions, timestamps, nonce, and key ID. Use constant-time signature comparison, strict parsing, key rotation, and a small maximum clock skew.
 
 A capability must be bound to one job, one audience, one payload digest, and a short validity window. It must not grant access to other jobs or permit arbitrary API operations. The worker must atomically consume the nonce/claim so replay cannot create a second active execution. If the capability expires before claim, the API may issue a new one after checking the job is still queued and unexpired.
 
