@@ -165,6 +165,7 @@ if ENABLE_DATABASE:
         list_messages,
         list_sessions,
         save_message,
+        update_session_preferences,
     )
 
     init_db()
@@ -1038,12 +1039,18 @@ async def history(
 
 
 @app.get("/sessions")
-async def sessions(user_id: str | None = Depends(current_user_id)) -> dict:
+async def sessions(
+    include_archived: bool = False,
+    user_id: str | None = Depends(current_user_id),
+) -> dict:
     # ENABLE_AUTH yoqilgan bo'lsa, faqat joriy foydalanuvchining o'z
     # sessiyalari qaytariladi (login qilinmagan bo'lsa — bo'sh ro'yxat).
     if ENABLE_AUTH:
-        return {"sessions": list_sessions(user_id=user_id) if user_id else []}
-    return {"sessions": list_sessions()}
+        return {
+            "sessions": list_sessions(user_id=user_id, include_archived=include_archived)
+            if user_id else []
+        }
+    return {"sessions": list_sessions(include_archived=include_archived)}
 
 
 @app.delete("/sessions/{session_id}")
@@ -1053,6 +1060,41 @@ async def delete_session_endpoint(
     _assert_session_access(session_id, user_id)
     delete_session(session_id)
     return {"status": "ok"}
+
+
+if ENABLE_DATABASE:
+    class SessionUpdateRequest(BaseModel):
+        title: str | None = Field(None, max_length=120)
+        is_pinned: bool | None = None
+        is_archived: bool | None = None
+
+
+    @app.patch("/sessions/{session_id}")
+    async def update_session_endpoint(
+        session_id: str,
+        payload: SessionUpdateRequest,
+        user_id: str | None = Depends(current_user_id),
+    ) -> dict:
+        if ENABLE_AUTH:
+            owner = get_session_owner(session_id)
+            if owner is None:
+                raise HTTPException(status_code=404, detail="Sessiya topilmadi")
+            if owner != user_id:
+                raise HTTPException(status_code=403, detail="Bu sessiyaga kirish huquqingiz yo'q")
+        changes = {
+            key: getattr(payload, key)
+            for key in payload.model_fields_set
+        }
+        if "title" in changes and changes["title"] is not None:
+            changes["title"] = changes["title"].strip() or None
+        try:
+            return update_session_preferences(session_id, user_id, changes)
+        except LookupError:
+            raise HTTPException(status_code=404, detail="Sessiya topilmadi")
+        except PermissionError:
+            raise HTTPException(status_code=403, detail="Bu sessiyaga kirish huquqingiz yo'q")
+        except ValueError:
+            raise HTTPException(status_code=400, detail="O'zgartirish uchun maydon ko'rsating")
 
 
 # ---------------------------------------------------------------------------
