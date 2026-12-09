@@ -1154,10 +1154,14 @@ async def update_prompt_endpoint(
     owner_id = _require_prompt_owner(user_id)
     changes = {key: getattr(payload, key) for key in payload.model_fields_set}
     for key in ("title", "content", "category"):
-        if key in changes and changes[key] is not None:
+        if key in changes:
+            if changes[key] is None:
+                raise HTTPException(status_code=400, detail="Matn maydonlari null bo'lishi mumkin emas.")
             changes[key] = changes[key].strip()
             if not changes[key]:
                 raise HTTPException(status_code=400, detail="Matn maydonlari bo'sh bo'lmasligi kerak.")
+    if "is_favorite" in changes and changes["is_favorite"] is None:
+        raise HTTPException(status_code=400, detail="Sevimli holati true yoki false bo'lishi kerak.")
     try:
         return update_prompt(owner_id, prompt_id, changes)
     except LookupError:
