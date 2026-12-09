@@ -152,7 +152,21 @@ def delete_connection(
     )
     if connection is None:
         raise HTTPException(status_code=404, detail="Provider connection not found")
-    if db.query(Agent).filter(Agent.provider_connection_id == connection_id).first():
+    # Fallback routes are stored as JSON, so check the user's agents as well
+    # as the indexed primary-connection foreign key before allowing deletion.
+    dependent_agents = (
+        db.query(Agent)
+        .filter(Agent.user_id == current_user.id)
+        .all()
+    )
+    if any(
+        agent.provider_connection_id == connection_id
+        or any(
+            isinstance(route, dict) and route.get("connection_id") == connection_id
+            for route in (agent.fallback_routes or [])
+        )
+        for agent in dependent_agents
+    ):
         raise HTTPException(
             status_code=409,
             detail="Delete or reassign agents using this connection before deleting it",

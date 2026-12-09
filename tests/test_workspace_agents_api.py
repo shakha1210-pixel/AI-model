@@ -246,3 +246,140 @@ def test_agent_update_rejects_foreign_connection(agent_context):
         json={"provider_connection_id": "connection-other"},
     )
     assert response.status_code == 422
+
+
+
+def test_agent_fallback_routes_are_explicit_and_tenant_scoped(agent_context):
+    client, TestingSession, user, _, _ = agent_context
+    with TestingSession() as db:
+        db.add(
+            ProviderConnection(
+                id="connection-owner-fallback",
+                user_id=user.id,
+                provider_id="groq",
+                display_name="My Groq",
+                encrypted_api_key="fallback-ciphertext",
+            )
+        )
+        db.commit()
+
+    created = client.post(
+        "/api/workspace/agents",
+        json=_agent_payload(
+            fallback_routes=[{
+                "connection_id": "connection-owner-fallback",
+                "model_id": "llama-test",
+            }]
+        ),
+    )
+    assert created.status_code == 201
+    assert created.json()["fallback_routes"] == [{
+        "connection_id": "connection-owner-fallback",
+        "model_id": "llama-test",
+    }]
+
+    foreign = client.post(
+        "/api/workspace/agents",
+        json=_agent_payload(
+            fallback_routes=[{
+                "connection_id": "connection-other",
+                "model_id": "gpt-other",
+            }]
+        ),
+    )
+    assert foreign.status_code == 422
+
+
+def test_agent_falls_back_only_to_configured_owned_connection(agent_context, monkeypatch):
+    from workspace.adapters.base import GenerationResult, ProviderAdapterError
+    from workspace.routing.fallback import MemoryCooldownStore
+
+    client, TestingSession, user, _, _ = agent_context
+    with TestingSession() as db:
+        db.add(
+            ProviderConnection(
+                id="connection-owner-fallback",
+                user_id=user.id,
+                provider_id="groq",
+                display_name="My Groq",
+                encrypted_api_key="fallback-ciphertext",
+            )
+        )
+        db.commit()
+
+    created = client.post(
+        "/api/workspace/agents",
+        json=_agent_payload(
+            fallback_routes=[{
+                "connection_id": "connection-owner-fallback",
+                "model_id": "llama-test",
+            }]
+        ),
+    )
+    assert created.status_code == 201
+    agent_id = created.json()["id"]
+    calls = []
+
+    monkeypatch.setattr(agents_api, "decrypt_api_key", lambda ciphertext: f"key:{ciphertext}")
+    monkeypatch.setattr(agents_api, "get_cooldown_store", lambda: MemoryCooldownStore())
+
+    class FakeAdapter:
+        def __init__(self, provider_id):
+            self.provider_id = provider_id
+
+        async def generate(self, request, *, api_key, base_url=None):
+            calls.append((self.provider_id, request.model, api_key))
+            if self.provider_id == "openai":
+                raise ProviderAdapterError(
+                    "rate limited", provider="openai", status_code=429,
+                    retryable=True, retry_after_seconds=5,
+                )
+            return GenerationResult(
+                text="fallback worked", model=request.model, provider=self.provider_id
+            )
+
+    monkeypatch.setattr(
+        agents_api, "get_provider_adapter",
+        lambda provider_id: FakeAdapter(provider_id),
+    )
+    response = client.post(
+        f"/api/workspace/agents/{agent_id}/run",
+        json={"message": "Test fallback"},
+    )
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["text"] == "fallback worked"
+    assert payload["provider"] == "groq"
+    assert payload["route_attempts"] == 2
+    assert calls == [
+        ("openai", "gpt-test-model", "key:ciphertext-never-exposed"),
+        ("groq", "llama-test", "key:fallback-ciphertext"),
+    ]
+
+
+def test_connection_cannot_be_deleted_while_used_as_fallback(agent_context):
+    client, TestingSession, user, _, _ = agent_context
+    with TestingSession() as db:
+        db.add(
+            ProviderConnection(
+                id="connection-owner-fallback",
+                user_id=user.id,
+                provider_id="groq",
+                display_name="My Groq",
+                encrypted_api_key="fallback-ciphertext",
+            )
+        )
+        db.commit()
+
+    created = client.post(
+        "/api/workspace/agents",
+        json=_agent_payload(
+            fallback_routes=[{
+                "connection_id": "connection-owner-fallback",
+                "model_id": "llama-test",
+            }]
+        ),
+    )
+    assert created.status_code == 201
+    response = client.delete("/api/workspace/connections/connection-owner-fallback")
+    assert response.status_code == 409

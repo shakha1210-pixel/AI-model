@@ -264,11 +264,13 @@ def update_agent(
     primary_connection_id = changes.get("provider_connection_id", agent.provider_connection_id)
     if "provider_connection_id" in changes:
         _owned_connection(db, changes["provider_connection_id"], current_user.id)
+    routes_to_validate = changes.get("fallback_routes", agent.fallback_routes or [])
+    for route in routes_to_validate:
+        route_id = route.connection_id if isinstance(route, FallbackRoute) else route.get("connection_id")
+        if route_id == primary_connection_id:
+            raise HTTPException(status_code=422, detail="Primary connection cannot also be a fallback")
+        _owned_connection(db, route_id, current_user.id)
     if "fallback_routes" in changes:
-        for route in changes["fallback_routes"]:
-            if route.connection_id == primary_connection_id:
-                raise HTTPException(status_code=422, detail="Primary connection cannot also be a fallback")
-            _owned_connection(db, route.connection_id, current_user.id)
         changes["fallback_routes"] = [route.model_dump() for route in changes["fallback_routes"]]
     for key, value in changes.items():
         if key == "name" and value is not None:
