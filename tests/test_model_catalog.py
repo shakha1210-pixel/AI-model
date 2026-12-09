@@ -108,6 +108,83 @@ async def test_gemini_catalog_filters_non_generation_models():
 
 
 @pytest.mark.asyncio
+async def test_gemini_catalog_fetches_all_pages_and_deduplicates():
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        if request.url.params.get("pageToken") is None:
+            return httpx.Response(
+                200,
+                json={
+                    "models": [
+                        {"name": "models/gemini-a", "displayName": "Gemini A",
+                         "supportedGenerationMethods": ["generateContent"]},
+                        {"name": "models/embed", "supportedGenerationMethods": ["embedContent"]},
+                    ],
+                    "nextPageToken": "page-2",
+                },
+            )
+        return httpx.Response(
+            200,
+            json={
+                "models": [
+                    {"name": "models/gemini-a", "displayName": "Gemini A updated",
+                     "supportedGenerationMethods": ["generateContent"]},
+                    {"name": "models/gemini-b", "displayName": "Gemini B",
+                     "supportedGenerationMethods": ["generateContent"]},
+                ]
+            },
+        )
+
+    models = await list_provider_models(
+        "google", api_key="google-catalog-key",
+        transport=httpx.MockTransport(handler),
+    )
+
+    assert len(requests) == 2
+    assert requests[0].url.params["pageSize"] == "100"
+    assert requests[1].url.params["pageToken"] == "page-2"
+    assert [model.id for model in models] == ["gemini-a", "gemini-b"]
+
+
+@pytest.mark.asyncio
+async def test_gemini_catalog_rejects_repeated_page_token():
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={"models": [], "nextPageToken": "same-token"},
+        )
+
+    with pytest.raises(ModelCatalogError, match="pagination token"):
+        await list_provider_models(
+            "google", api_key="google-catalog-key",
+            transport=httpx.MockTransport(handler),
+        )
+
+
+@pytest.mark.asyncio
+async def test_gemini_catalog_stops_at_page_safety_limit():
+    requests = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal requests
+        requests += 1
+        return httpx.Response(
+            200,
+            json={"models": [], "nextPageToken": f"token-{requests}"},
+        )
+
+    with pytest.raises(ModelCatalogError, match="safety limit"):
+        await list_provider_models(
+            "google", api_key="google-catalog-key",
+            transport=httpx.MockTransport(handler),
+        )
+
+    assert requests == 20
+
+
+@pytest.mark.asyncio
 async def test_perplexity_falls_back_to_manual_model_id_without_network():
     with pytest.raises(ModelCatalogUnsupported, match="manually"):
         await list_provider_models("perplexity", api_key="perplexity-key")
