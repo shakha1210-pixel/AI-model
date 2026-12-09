@@ -53,6 +53,10 @@ ENABLE_AUTH = os.getenv("ENABLE_AUTH", "false").lower() == "true"
 # rate_limiter.py: bir foydalanuvchidan kelayotgan so'rovlarni cheklash
 ENABLE_RATE_LIMIT = os.getenv("ENABLE_RATE_LIMIT", "false").lower() == "true"
 
+# Fail closed when a production deployment has unsafe authentication settings.
+from security_config import validate_production_security_config  # noqa: E402
+validate_production_security_config(os.environ)
+
 if ENABLE_AUTH and not ENABLE_DATABASE:
     raise RuntimeError(
         "Noto'g'ri konfiguratsiya: ENABLE_AUTH=true uchun ENABLE_DATABASE=true "
