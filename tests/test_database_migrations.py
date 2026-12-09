@@ -1,7 +1,4 @@
-import os
 import sqlite3
-import subprocess
-import sys
 
 from alembic.config import Config
 from alembic import command
@@ -16,6 +13,7 @@ def test_fresh_database_upgrade_and_downgrade_are_safe(tmp_path, monkeypatch):
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{db_path}")
 
     command.upgrade(_config(), "head")
+    command.check(_config())
 
     connection = sqlite3.connect(db_path)
     try:
