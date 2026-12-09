@@ -10,8 +10,8 @@ def test_agent_fallback_routes_metadata_and_migration(tmp_path, monkeypatch):
     db_path = tmp_path / "fallback-routes.sqlite"
     url = f"sqlite:///{db_path}"
     engine = create_engine(url)
+    monkeypatch.setenv("DATABASE_URL", url)
     config = Config("alembic.ini")
-    config.set_main_option("sqlalchemy.url", url)
 
     command.upgrade(config, "0001_initial_schema")
     with engine.begin() as connection:
