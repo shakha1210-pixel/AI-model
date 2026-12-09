@@ -5,6 +5,7 @@ API keys are supplied for each call and are never retained on this object.
 from __future__ import annotations
 
 import json
+from datetime import datetime, timezone
 from collections.abc import AsyncIterator
 from typing import Any
 from urllib.parse import urlsplit
@@ -15,11 +16,12 @@ from workspace.adapters.base import (
     GenerationRequest,
     GenerationResult,
     ProviderAdapterError,
+    RateLimitInfo,
     StreamEvent,
     Usage,
 )
 from workspace.providers import get_provider
-from workspace.routing.retry import is_fallback_eligible_status
+from workspace.routing.retry import is_fallback_eligible_status, retry_delay_from_response
 
 
 class AnthropicAdapter:
@@ -101,6 +103,13 @@ class AnthropicAdapter:
             payload["stop_sequences"] = request.stop
         return payload
 
+    @staticmethod
+    def _safe_error_body(response: httpx.Response) -> Any:
+        try:
+            return response.json()
+        except (ValueError, UnicodeDecodeError):
+            return None
+
     def _raise_for_status(self, response: httpx.Response) -> None:
         try:
             response.raise_for_status()
@@ -111,7 +120,58 @@ class AnthropicAdapter:
                 provider=self.provider_id,
                 status_code=status,
                 retryable=is_fallback_eligible_status(status),
+                retry_after_seconds=retry_delay_from_response(
+                    exc.response.headers.get("retry-after"),
+                    self._safe_error_body(exc.response),
+                ),
             ) from None
+
+
+    @staticmethod
+    def _reset_seconds(value: str | None) -> float | None:
+        """Convert Anthropic's RFC3339 reset timestamp to a relative delay."""
+        if not value:
+            return None
+        try:
+            reset_at = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+            if reset_at.tzinfo is None:
+                return None
+            return max(0.0, (reset_at - datetime.now(timezone.utc)).total_seconds())
+        except (TypeError, ValueError, OverflowError):
+            return None
+
+    @classmethod
+    def _rate_limit(cls, headers: httpx.Headers) -> RateLimitInfo | None:
+        def integer(name: str) -> int | None:
+            try:
+                value = int(headers[name])
+                return value if value >= 0 else None
+            except (KeyError, TypeError, ValueError):
+                return None
+
+        request_remaining = integer("anthropic-ratelimit-requests-remaining")
+        input_remaining = integer("anthropic-ratelimit-input-tokens-remaining")
+        output_remaining = integer("anthropic-ratelimit-output-tokens-remaining")
+        token_values = [v for v in (input_remaining, output_remaining) if v is not None]
+        request_reset = cls._reset_seconds(headers.get("anthropic-ratelimit-requests-reset"))
+        token_resets = [
+            cls._reset_seconds(headers.get(name))
+            for name in (
+                "anthropic-ratelimit-input-tokens-reset",
+                "anthropic-ratelimit-output-tokens-reset",
+            )
+        ]
+        token_resets = [v for v in token_resets if v is not None]
+        info = RateLimitInfo(
+            requests_remaining=request_remaining,
+            tokens_remaining=min(token_values) if token_values else None,
+            requests_reset_seconds=request_reset,
+            tokens_reset_seconds=max(token_resets) if token_resets else None,
+        )
+        return info if any(value is not None for value in (
+            info.requests_remaining, info.tokens_remaining,
+            info.requests_reset_seconds, info.tokens_reset_seconds,
+        )) else None
 
     @staticmethod
     def _usage(data: Any) -> Usage | None:
@@ -186,7 +246,12 @@ class AnthropicAdapter:
                     "Provider returned an invalid completion",
                     provider=self.provider_id,
                 )
-            return self._normalize_result(data, request.model)
+            result = self._normalize_result(data, request.model)
+            return GenerationResult(
+                text=result.text, model=result.model, provider=result.provider,
+                finish_reason=result.finish_reason, usage=result.usage,
+                rate_limit=self._rate_limit(response.headers),
+            )
         except ProviderAdapterError:
             raise
         except httpx.TimeoutException:

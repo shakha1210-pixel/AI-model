@@ -123,3 +123,43 @@ async def test_http_errors_are_sanitized_and_retryable():
     assert raised.value.status_code == 503
     assert raised.value.retryable is True
     assert secret not in str(raised.value)
+
+
+@pytest.mark.asyncio
+async def test_generate_captures_anthropic_rate_limit_headers():
+    from datetime import datetime, timedelta, timezone
+
+    reset = (datetime.now(timezone.utc) + timedelta(seconds=30)).isoformat()
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            headers={
+                "anthropic-ratelimit-requests-remaining": "0",
+                "anthropic-ratelimit-requests-reset": reset,
+                "anthropic-ratelimit-input-tokens-remaining": "400",
+                "anthropic-ratelimit-output-tokens-remaining": "0",
+                "anthropic-ratelimit-output-tokens-reset": reset,
+            },
+            json={"content": [{"type": "text", "text": "ok"}], "model": "claude-test"},
+        )
+
+    adapter = AnthropicAdapter(transport=httpx.MockTransport(handler))
+    result = await adapter.generate(_request(), api_key="test-key")
+
+    assert result.rate_limit.requests_remaining == 0
+    assert result.rate_limit.tokens_remaining == 0
+    assert 0 < result.rate_limit.requests_reset_seconds <= 30
+    assert 0 < result.rate_limit.tokens_reset_seconds <= 30
+
+
+@pytest.mark.asyncio
+async def test_anthropic_429_honors_retry_after_without_leaking_body():
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(429, headers={"retry-after": "17"}, json={"error": "private"})
+
+    adapter = AnthropicAdapter(transport=httpx.MockTransport(handler))
+    with pytest.raises(ProviderAdapterError) as raised:
+        await adapter.generate(_request(), api_key="test-key")
+
+    assert raised.value.retry_after_seconds == 17
+    assert raised.value.retryable is True
