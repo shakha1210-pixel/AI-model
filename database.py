@@ -176,6 +176,22 @@ class ProviderConnection(Base):
     agents = relationship("Agent", back_populates="provider_connection")
 
 
+class GoogleDocsCredential(Base):
+    """Encrypted Google OAuth tokens bound to one Apeiron chat session."""
+
+    __tablename__ = "google_docs_credentials"
+
+    session_id = Column(String, primary_key=True)
+    encrypted_access_token = Column(Text, nullable=False)
+    encrypted_refresh_token = Column(Text, nullable=True)
+    access_token_expires_at = Column(DateTime, nullable=False)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False)
+    updated_at = Column(
+        DateTime, default=datetime.datetime.utcnow,
+        onupdate=datetime.datetime.utcnow, nullable=False
+    )
+
+
 class Agent(Base):
     """User-owned agent configuration bound to one of the user's connections."""
 
