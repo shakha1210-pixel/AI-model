@@ -481,23 +481,25 @@ def test_session_history_isolated_without_auth():
     assert response.json()["messages"] == []
 
 
-def test_tools_static_precheck_blocks_dangerous_code():
-    """tools.py dagi statik oldindan tekshiruv aniq xavfli chaqiruvlarni
-    (masalan os.system) real ijro etilishidan oldin ushlab qolishi kerak."""
+def test_tools_code_execution_fails_closed():
+    """Sandbox integratsiyasi yo'q ekan, hatto oddiy kod ham bajarilmasligi kerak."""
     from tools import run_python_code
 
-    result = run_python_code("import os; os.system('echo xavfli')")
+    result = run_python_code("print('should not run')")
     assert result["exit_code"] == -1
-    assert "bloklandi" in result["stderr"]
+    assert result["stdout"] == ""
+    assert "sandbox" in result["stderr"].lower()
 
 
-def test_tools_allows_safe_code():
-    """Oddiy, xavfsiz Python kodi hech qanday bloklovsiz ishlashi kerak."""
-    from tools import run_python_code
+def test_tools_dispatch_refuses_host_code_execution():
+    import asyncio
+    from tools import dispatch_tool_call
 
-    result = run_python_code("print('salom dunyo')")
-    assert result["exit_code"] == 0
-    assert "salom dunyo" in result["stdout"]
+    result = asyncio.run(
+        dispatch_tool_call("run_python_code", {"code": "print('no')"}, session_id="s1")
+    )
+    assert result["exit_code"] == -1
+    assert result["stdout"] == ""
 
 
 def test_safety_module_flags_and_clears_correctly():
@@ -683,7 +685,7 @@ def test_tools_active_tools_respects_flags(monkeypatch):
 
     monkeypatch.setattr(tools, "ENABLE_TOOLS", True)
     names = [t["name"] for t in tools._active_tools()]
-    assert "run_python_code" in names
+    assert "run_python_code" not in names
     assert not any(n.startswith("github_") for n in names)
 
     monkeypatch.setattr(tools, "ENABLE_GITHUB_TOOL", True)
