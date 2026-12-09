@@ -15,9 +15,8 @@ URIs ro'yxatiga quyidagi GOOGLE_DOCS_REDIRECT_URI qiymatini QO'SHISH kerak —
 mavjud login redirect URI'ni o'chirmang, ikkalasi ham kerak bo'ladi.
 
 Google OAuth state Redis sozlangan bo'lsa server nusxalari orasida umumiy
-saqlanadi. Google API tokenlari esa hozircha jarayon xotirasida qoladi —
-server qayta ishga tushsa yoki boshqa replika so'rovni olsa, qayta ulanish
-kerak bo'lishi mumkin.
+saqlanadi. Access va refresh tokenlar esa ma'lumotlar bazasida Fernet bilan
+shifrlangan holda saqlanadi.
 """
 
 import datetime
