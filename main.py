@@ -61,30 +61,18 @@ if ENABLE_AUTH and not ENABLE_DATABASE:
         "qiling."
     )
 
-# tools.py: Claude'ga kod yozish VA ijro etish imkoniyatini berish
-# DIQQAT: yoqishdan oldin tools.py dagi xavfsizlik ogohlantirishini o'qing!
+# Host ichida foydalanuvchi Python kodini bajarish xavfsiz sandbox
+# integratsiyasi yo'qligi sababli butunlay taqiqlangan. Eski
+# CODE_EXECUTION_SANDBOX_CONFIRMED bayrog'i xavfsizlikni ta'minlamaydi.
 ENABLE_TOOLS = os.getenv("ENABLE_TOOLS", "false").lower() == "true"
-
-# FAIL-SAFE: pentest sinovida tools.py dagi statik filtr bir necha soniyada
-# (obfuskatsiya orqali: getattr/chr/__builtins__/importlib) TO'LIQ chetlab
-# o'tildi — bu YAGONA himoya bo'lganda amalda deyarli foydasiz. Shuning
-# uchun ENABLE_TOOLS=true qilinganda, haqiqiy izolyatsiya (Docker/E2B/
-# gVisor) qo'llanganini ONGLI ravishda tasdiqlamasangiz, server ATAYLAB
-# ishga tushmaydi.
-CODE_EXECUTION_SANDBOX_CONFIRMED = (
-    os.getenv("CODE_EXECUTION_SANDBOX_CONFIRMED", "false").lower() == "true"
-)
-if ENABLE_TOOLS and not CODE_EXECUTION_SANDBOX_CONFIRMED:
+if ENABLE_TOOLS:
     raise RuntimeError(
-        "XAVFSIZLIK XATOSI: ENABLE_TOOLS=true, lekin CODE_EXECUTION_SANDBOX_"
-        "CONFIRMED=true qilinmagan. tools.py dagi statik filtr (pentest bilan "
-        "tasdiqlangan) getattr/chr/__builtins__/importlib kabi oddiy usullar "
-        "bilan TO'LIQ chetlab o'tiladi — bu YAGONA himoya bo'lganda amalda "
-        "foydasiz. Kod ijrosini Docker konteynerida (tarmoqsiz), E2B.dev kabi "
-        "hostlangan sandbox xizmatida, yoki gVisor/Firecracker orqali "
-        "izolyatsiya qilganingizga ishonch hosil qilgandan so'ng, buni ONGLI "
-        "ravishda .env faylida CODE_EXECUTION_SANDBOX_CONFIRMED=true qilib "
-        "belgilang. Batafsil: tools.py va TOLDIRILISHI-KERAK-BOLGAN-ROYXAT.txt."
+        "XAVFSIZLIK XATOSI: ENABLE_TOOLS=true rad etildi. Ushbu versiyada "
+        "foydalanuvchi Python kodini bajaradigan izolyatsiyalangan sandbox "
+        "runner mavjud emas. CODE_EXECUTION_SANDBOX_CONFIRMED bayrog'i "
+        "sandbox yaratmaydi. ENABLE_GITHUB_TOOL, ENABLE_GOOGLE_DOCS_TOOL, "
+        "ENABLE_PROJECT_FILES_TOOL yoki ENABLE_COLLAB_TOOL kabi alohida "
+        "integratsiyalarni yoqing."
     )
 
 # github_tool.py: Claude'ga GitHub repositoriy bilan ishlash imkoniyatini
