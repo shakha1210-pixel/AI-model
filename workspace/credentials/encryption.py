@@ -14,8 +14,8 @@ class CredentialEncryptionError(RuntimeError):
     """Raised when credentials cannot be safely encrypted or decrypted."""
 
 
-def _fernet() -> Fernet:
-    key = os.getenv("PROVIDER_CREDENTIALS_ENCRYPTION_KEY", "").strip()
+def _fernet(env_var: str = "PROVIDER_CREDENTIALS_ENCRYPTION_KEY") -> Fernet:
+    key = os.getenv(env_var, "").strip()
     if not key:
         raise CredentialEncryptionError(
             "Provider credential encryption is not configured"
@@ -28,12 +28,41 @@ def _fernet() -> Fernet:
         ) from None
 
 
+def validate_encryption_key(env_var: str) -> None:
+    """Fail fast when a required Fernet key is missing or malformed."""
+    _fernet(env_var)
+
+
+def encrypt_secret(secret: str, env_var: str) -> str:
+    """Encrypt an arbitrary UTF-8 secret using a dedicated deployment key."""
+    if not isinstance(secret, str) or not secret:
+        raise CredentialEncryptionError("Secret must not be empty")
+    try:
+        return _fernet(env_var).encrypt(secret.encode("utf-8")).decode("ascii")
+    except CredentialEncryptionError:
+        raise
+    except Exception:
+        raise CredentialEncryptionError("Could not encrypt secret") from None
+
+
+def decrypt_secret(ciphertext: str, env_var: str) -> str:
+    """Decrypt a secret; never return ciphertext as a fallback."""
+    if not ciphertext:
+        raise CredentialEncryptionError("Encrypted secret is missing")
+    try:
+        return _fernet(env_var).decrypt(ciphertext.encode("ascii")).decode("utf-8")
+    except CredentialEncryptionError:
+        raise
+    except (InvalidToken, ValueError, UnicodeEncodeError, UnicodeDecodeError):
+        raise CredentialEncryptionError("Secret could not be decrypted") from None
+
+
 def encrypt_api_key(api_key: str) -> str:
     """Encrypt an API key using the deployment-managed Fernet key."""
     if not isinstance(api_key, str) or not api_key.strip():
         raise CredentialEncryptionError("API key must not be empty")
     try:
-        return _fernet().encrypt(api_key.encode("utf-8")).decode("ascii")
+        return encrypt_secret(api_key, "PROVIDER_CREDENTIALS_ENCRYPTION_KEY")
     except CredentialEncryptionError:
         raise
     except Exception:
@@ -45,7 +74,7 @@ def decrypt_api_key(encrypted_api_key: str) -> str:
     if not encrypted_api_key:
         raise CredentialEncryptionError("Encrypted provider credential is missing")
     try:
-        return _fernet().decrypt(encrypted_api_key.encode("ascii")).decode("utf-8")
+        return decrypt_secret(encrypted_api_key, "PROVIDER_CREDENTIALS_ENCRYPTION_KEY")
     except CredentialEncryptionError:
         raise
     except (InvalidToken, ValueError, UnicodeEncodeError, UnicodeDecodeError):
