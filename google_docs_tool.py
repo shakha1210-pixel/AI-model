@@ -2,8 +2,9 @@
 google_docs_tool.py — Claude uchun Google Docs bilan ishlash tool'i va
 unga bog'liq OAuth ulanish oqimi.
 
-Bu tool ENABLE_AUTH/ENABLE_DATABASE'ga BOG'LIQ EMAS — sessiya (session_id)
-darajasida ishlaydi: har bir brauzer sessiyasi o'z Google hisobini
+Bu tool ENABLE_AUTH'ga BOG'LIQ EMAS, ammo shifrlangan tokenlarni saqlash
+uchun ENABLE_DATABASE=true bo'lishi SHART. U sessiya (session_id) darajasida
+ishlaydi: har bir brauzer sessiyasi o'z Google hisobini
 GET /google-docs/connect/{session_id} orqali bir marta ulaydi, so'ng shu
 sessiyada Claude google_docs_* tool'laridan foydalana oladi.
 
@@ -156,7 +157,12 @@ def _decrypt_refresh_token(row: GoogleDocsCredential) -> str | None:
 
 
 def is_connected(session_id: str) -> bool:
-    return _load_credential(session_id) is not None
+    row = _load_credential(session_id)
+    if row is None:
+        return False
+    # Status endpoint ham noto'g'ri kalit bilan ulangan deb yolg'on ko'rsatmasin.
+    _decrypt_access_token(row)
+    return True
 
 
 @router.get("/google-docs/connect/{session_id}")
