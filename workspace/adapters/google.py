@@ -20,6 +20,7 @@ from workspace.adapters.base import (
     Usage,
 )
 from workspace.providers import get_provider
+from workspace.routing.retry import is_fallback_eligible_status
 
 
 class GoogleGeminiAdapter:
@@ -109,7 +110,7 @@ class GoogleGeminiAdapter:
                 f"Provider request failed (HTTP {status})",
                 provider=self.provider_id,
                 status_code=status,
-                retryable=status in {408, 409, 425, 429} or status >= 500,
+                retryable=is_fallback_eligible_status(status),
             ) from None
 
     @staticmethod

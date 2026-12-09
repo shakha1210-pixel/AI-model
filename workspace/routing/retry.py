@@ -122,3 +122,25 @@ def retry_delay_from_response(header: str | None, body: Any = None) -> float | N
     """Standard Retry-After wins; structured/prose body is the fallback."""
     header_delay = parse_retry_after_header(header)
     return header_delay if header_delay is not None else parse_stated_retry_after(body)
+
+
+
+# Provider rejection classes ported from FreeLLMAPI's error-classify layer.
+# Authentication failures and ambiguous 403s remain fatal; only statuses that
+# indicate a route/model-specific limitation or transient upstream failure may
+# advance to another explicitly configured user-owned route.
+_FALLBACK_ELIGIBLE_STATUSES = frozenset({
+    402, 404, 405, 408, 409, 410, 413, 422, 425, 429,
+})
+
+
+def is_fallback_eligible_status(status_code: int | None) -> bool:
+    """Whether an upstream HTTP status permits trying the next configured route.
+
+    401/403/400 are intentionally excluded: they can indicate invalid
+    credentials, model-tier access restrictions, or a client request problem.
+    A later classifier may safely distinguish model-tier 403s from auth errors.
+    """
+    if status_code is None:
+        return False
+    return status_code in _FALLBACK_ELIGIBLE_STATUSES or status_code >= 500

@@ -21,7 +21,7 @@ from workspace.adapters.base import (
     Usage,
 )
 from workspace.providers import get_provider
-from workspace.routing.retry import retry_delay_from_response
+from workspace.routing.retry import is_fallback_eligible_status, retry_delay_from_response
 
 
 def _safe_error_body(response: httpx.Response) -> Any:
