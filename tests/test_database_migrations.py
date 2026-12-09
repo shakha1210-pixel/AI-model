@@ -31,7 +31,7 @@ def test_fresh_database_upgrade_and_downgrade_are_safe(tmp_path, monkeypatch):
         assert "alembic_version" in tables
         assert connection.execute(
             "SELECT version_num FROM alembic_version"
-        ).fetchone()[0] == "0001_initial_schema"
+        ).fetchone()[0] == "0002_agent_fallback_routes"
     finally:
         connection.close()
 

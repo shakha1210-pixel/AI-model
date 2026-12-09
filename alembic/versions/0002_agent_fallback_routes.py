@@ -23,6 +23,6 @@ def upgrade() -> None:
 def downgrade() -> None:
     # Keep user configuration safe: rollback must be an explicit reviewed action.
     raise RuntimeError(
-        "Refusing to remove workspace_agents.fallback_routes because it may "
+        "Refusing destructive downgrade: workspace_agents.fallback_routes may "
         "contain user routing configuration. Use a reviewed forward migration."
     )
