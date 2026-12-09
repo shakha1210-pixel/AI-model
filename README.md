@@ -84,7 +84,7 @@ Qisqacha:
 - Build: pip install -r requirements.txt
 - Start: uvicorn main:app --host 0.0.0.0 --port $PORT
 - Health check: /health
-- Production’da ENABLE_TOOLS=false qoldiring.
+- ENABLE_TOOLS=false qoldiring; bu versiyada foydalanuvchi Python kodini bajarish butunlay o‘chirilgan.
 - SQLite ishlatilsa, ma’lumotlar yo‘qolmasligi uchun persistent disk talab qilinadi.
 - Secret’larni GitHub’ga yoki chatga joylamang; Render Environment’da kiriting.
 
@@ -100,7 +100,7 @@ Frontend JavaScript fayllari uchun Node.js syntax check CI workflow’da bajaril
 
 1. .env faylini commit qilmang. .env.example faqat bo‘sh namuna.
 2. JWT_SECRET va PROVIDER_CREDENTIALS_ENCRYPTION_KEY qiymatlarini kuchli tasodifiy yarating va xavfsiz backup qiling. Encryption key yo‘qolsa, saqlangan provider kalitlarini qayta ochib bo‘lmaydi.
-3. ENABLE_TOOLS=true ni haqiqiy container/VM sandbox, tarmoq va resurs cheklovlari bilan izolyatsiya qilmaguncha yoqmang. CODE_EXECUTION_SANDBOX_CONFIRMED=true o‘zi sandbox yaratmaydi.
+3. Foydalanuvchi Python kodini bajarish ushbu versiyada fail-closed tarzda o‘chirilgan. ENABLE_TOOLS=true server ishga tushishini to‘xtatadi; CODE_EXECUTION_SANDBOX_CONFIRMED=true hech qanday izolyatsiya yaratmaydi. Qayta yoqish uchun alohida, haqiqiy sandbox runner integratsiyasi va xavfsizlik testlari talab qilinadi.
 4. Production’da ALLOWED_ORIGINS ni aniq domen(lar) bilan cheklang; * ishlatmang.
 5. Bir nechta server instance uchun in-memory rate limit va OAuth state saqlash yetarli emas; Redis yoki umumiy saqlash qatlamiga o‘tish kerak.
 6. Foydalanuvchi JWT tokenlari hozir frontend localStorage’da saqlanadi. Production xavfsizlik roadmap’ida HttpOnly cookie va CSRF himoyasiga migratsiya bor.
