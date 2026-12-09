@@ -169,7 +169,11 @@ async def get_cached_provider_models(
     cache = store or get_catalog_cache()
     key = _cache_key(user_id, connection_id, provider_id, base_url)
     now = time.time()
-    cached = await cache.get(key)
+    try:
+        cached = await cache.get(key)
+    except Exception:
+        # A cache outage must not prevent a live provider catalog request.
+        cached = None
 
     if cached is not None and cached.fresh_until > now and not force_refresh:
         return CatalogResult(
