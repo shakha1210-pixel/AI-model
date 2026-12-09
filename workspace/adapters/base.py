@@ -28,6 +28,23 @@ class GenerationRequest:
 
 
 @dataclass(frozen=True)
+class EmbeddingRequest:
+    """Normalized batch embedding request."""
+    model: str
+    inputs: list[str]
+    dimensions: int | None = None
+
+
+@dataclass(frozen=True)
+class EmbeddingResult:
+    """Provider-neutral vectors in input order."""
+    model: str
+    provider: str
+    embeddings: list[list[float]]
+    usage: "Usage | None" = None
+
+
+@dataclass(frozen=True)
 class Usage:
     input_tokens: int | None = None
     output_tokens: int | None = None
