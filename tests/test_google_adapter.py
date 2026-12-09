@@ -255,3 +255,15 @@ async def test_native_gemini_embedding_http_error_sanitizes_api_key():
         )
     assert raised.value.status_code == 429
     assert secret not in str(raised.value)
+
+
+@pytest.mark.asyncio
+async def test_native_gemini_embeddings_rejects_openai_asymmetric_input_type():
+    adapter = GoogleGeminiAdapter(
+        transport=httpx.MockTransport(lambda request: pytest.fail("network must not be called"))
+    )
+    with pytest.raises(ProviderAdapterError, match="input_type is not supported"):
+        await adapter.embed(
+            EmbeddingRequest(model="gemini-embedding-001", inputs=["hello"], input_type="query"),
+            api_key="test-key",
+        )

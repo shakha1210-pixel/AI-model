@@ -34,6 +34,7 @@ class EmbeddingRequest:
     inputs: list[str]
     dimensions: int | None = None
     task_type: str | None = None
+    input_type: str | None = None
 
 
 @dataclass(frozen=True)

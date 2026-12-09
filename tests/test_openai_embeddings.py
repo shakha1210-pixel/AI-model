@@ -99,3 +99,31 @@ async def test_openai_compatible_embeddings_reject_gemini_task_type():
             ),
             api_key="test-key",
         )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("input_type", ["query", "passage"])
+async def test_openai_compatible_embeddings_forwards_asymmetric_input_type(input_type):
+    def handler(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        assert payload["input_type"] == input_type
+        return httpx.Response(200, json={"data": [{"index": 0, "embedding": [0.1, 0.2]}]})
+
+    adapter = OpenAICompatibleAdapter(transport=httpx.MockTransport(handler))
+    result = await adapter.embed(
+        EmbeddingRequest(model="asymmetric-embed", inputs=["text"], input_type=input_type),
+        api_key="test-key",
+    )
+    assert result.embeddings == [[0.1, 0.2]]
+
+
+@pytest.mark.asyncio
+async def test_openai_compatible_embeddings_rejects_unknown_input_type():
+    adapter = OpenAICompatibleAdapter(
+        transport=httpx.MockTransport(lambda request: pytest.fail("network must not be called"))
+    )
+    with pytest.raises(ProviderAdapterError, match="input_type must be"):
+        await adapter.embed(
+            EmbeddingRequest(model="asymmetric-embed", inputs=["text"], input_type="classification"),
+            api_key="test-key",
+        )
