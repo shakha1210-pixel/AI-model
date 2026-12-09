@@ -59,7 +59,7 @@ async def test_embeddings_forwards_requested_dimensions():
 ])
 async def test_embeddings_reject_malformed_or_misaligned_vectors(data):
     adapter = OpenAICompatibleAdapter(
-        transport=httpx.MockTransport(lambda request: httpx.Response(200, json=data))
+        transport=httpx.MockTransport(lambda request: httpx.Response(200, content=json.dumps(data, allow_nan=True), headers={"content-type": "application/json"}))
     )
     with pytest.raises(ProviderAdapterError):
         await adapter.embed(_request(), api_key="test-key")
