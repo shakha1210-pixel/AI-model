@@ -147,6 +147,7 @@ async def create_embeddings(
             model_id=result.model,
             dimensions=len(result.embeddings[0]),
             task_type=payload.task_type,
+            input_type=payload.input_type,
         )
     except Exception:
         # Do not turn a successful, billable provider response into an API failure.
