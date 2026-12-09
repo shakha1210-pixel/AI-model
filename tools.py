@@ -25,20 +25,16 @@ import json
 import logging
 import os
 import re
-import subprocess
-import sys
 
 import httpx
 
 logger = logging.getLogger("agent.tools")
 audit_logger = logging.getLogger("agent.tools.audit")
 
-CODE_EXECUTION_TIMEOUT_SECONDS = int(os.getenv("CODE_EXECUTION_TIMEOUT_SECONDS", "5"))
-
-# Xotira chegarasi (baytda) — bitta ijro uchun. Standart: 128 MB.
-CODE_EXECUTION_MEMORY_LIMIT_BYTES = int(
-    os.getenv("CODE_EXECUTION_MEMORY_LIMIT_BYTES", str(128 * 1024 * 1024))
-)
+# Host ichida Python kodini bajarish ataylab o'chirilgan.
+# Haqiqiy izolyatsiyalangan runner integratsiyasi mavjud bo'lmaguncha
+# bu modul foydalanuvchi kodini hech qachon subprocess'da bajarmaydi.
+CODE_EXECUTION_AVAILABLE = False
 
 # 2-QATLAM HIMOYA: aniq zararli/xavfli chaqiruvlarni oldindan bloklovchi
 # oddiy naqsh-ro'yxati. BU YAGONA HIMOYA EMAS — sandbox/konteyner ASOSIY
@@ -120,8 +116,6 @@ def _active_tools() -> list[dict]:
     """Joriy sozlamalarga qarab Claude'ga taqdim etiladigan tool'lar
     ro'yxatini yig'adi — har biri mustaqil yoqiladi/o'chiriladi."""
     active: list[dict] = []
-    if ENABLE_TOOLS:
-        active += RUN_PYTHON_TOOL
     if ENABLE_GITHUB_TOOL:
         from github_tool import GITHUB_TOOLS
 
@@ -141,86 +135,21 @@ def _active_tools() -> list[dict]:
     return active
 
 
-def _limit_resources() -> None:
-    """subprocess ichida (bola jarayonda) chaqiriladi — CPU/xotira/fayl
-    va process sonini cheklaydi. Faqat Unix (Linux/macOS)da ishlaydi;
-    Windows'da bu funksiya jim o'tkazib yuboriladi (resource moduli yo'q).
-    Bu ham TO'LIQ SANDBOX EMAS — faqat "runaway" kodning (cheksiz xotira/
-    CPU yeyish) serverni yiqitishining oldini oladigan qo'shimcha chegara.
-    """
-    try:
-        import resource
-
-        cpu_seconds = CODE_EXECUTION_TIMEOUT_SECONDS + 1
-        resource.setrlimit(resource.RLIMIT_CPU, (cpu_seconds, cpu_seconds))
-        resource.setrlimit(
-            resource.RLIMIT_AS,
-            (CODE_EXECUTION_MEMORY_LIMIT_BYTES, CODE_EXECUTION_MEMORY_LIMIT_BYTES),
-        )
-        resource.setrlimit(resource.RLIMIT_NPROC, (16, 16))
-        resource.setrlimit(resource.RLIMIT_FSIZE, (10 * 1024 * 1024, 10 * 1024 * 1024))
-    except ImportError:
-        pass  # Windows — resource moduli mavjud emas
-
-
 def run_python_code(code: str, session_id: str = "noma'lum") -> dict:
-    """DEMO darajadagi kod ijrochisi. Fayl boshidagi ogohlantirishni o'qing.
-
-    Qo'shilgan himoya qatlamlari (lekin bularning HECH biri to'liq sandbox
-    o'rnini bosmaydi — productionda Docker/E2B/gVisor ISHLATILISHI SHART):
-      1. Statik oldindan tekshiruv — aniq xavfli chaqiruvlarni bloklaydi.
-      2. Toza environment — kod ANTHROPIC_API_KEY kabi server sirlariga
-         os.environ orqali kira olmaydi.
-      3. CPU/xotira/fayl/process chegaralari (Unix'da).
-      4. Har bir ijro audit-log qilinadi (kim/qachon/nima ishga tushirdi).
-    """
-    precheck_issue = _static_precheck(code)
-    if precheck_issue:
-        audit_logger.warning(
-            "Kod ijrosi BLOKLANDI (statik tekshiruv) | session=%s | naqsh=%s",
-            session_id, precheck_issue,
-        )
-        return {
-            "stdout": "",
-            "stderr": (
-                "Bu kod xavfsizlik siyosati bo'yicha bloklandi (potentsial "
-                "xavfli tizim chaqiruvi aniqlandi)."
-            ),
-            "exit_code": -1,
-        }
-
-    audit_logger.info(
-        "Kod ijrosi boshlandi | session=%s | uzunlik=%d belgi", session_id, len(code)
+    """Fail-closed: xavfsiz tashqi sandbox integratsiyasi yo'q, kod bajarilmaydi."""
+    audit_logger.warning(
+        "Kod ijrosi rad etildi: izolyatsiyalangan sandbox sozlanmagan | session=%s | uzunlik=%d",
+        session_id,
+        len(code) if isinstance(code, str) else 0,
     )
-
-    # Bola jarayonga faqat minimal PATH beriladi — API kalitlari va boshqa
-    # maxfiy .env qiymatlari kod ichidan os.environ orqali o'qib bo'lmaydi.
-    minimal_env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin")}
-
-    try:
-        result = subprocess.run(
-            [sys.executable, "-I", "-c", code],  # -I: izolyatsiyalangan rejim
-            capture_output=True,
-            text=True,
-            timeout=CODE_EXECUTION_TIMEOUT_SECONDS,
-            env=minimal_env,
-            preexec_fn=_limit_resources if hasattr(os, "fork") else None,
-        )
-        audit_logger.info(
-            "Kod ijrosi tugadi | session=%s | exit_code=%s", session_id, result.returncode
-        )
-        return {
-            "stdout": result.stdout[-4000:],
-            "stderr": result.stderr[-4000:],
-            "exit_code": result.returncode,
-        }
-    except subprocess.TimeoutExpired:
-        audit_logger.warning("Kod ijrosi TIMEOUT | session=%s", session_id)
-        return {
-            "stdout": "",
-            "stderr": "Kod bajarilishi vaqt chegarasidan oshib ketdi.",
-            "exit_code": -1,
-        }
+    return {
+        "stdout": "",
+        "stderr": (
+            "Python kodini bajarish hozircha o'chirilgan: serverda haqiqiy "
+            "izolyatsiyalangan sandbox integratsiyasi mavjud emas."
+        ),
+        "exit_code": -1,
+    }
 
 
 async def _iter_sse_json(response: httpx.Response):
